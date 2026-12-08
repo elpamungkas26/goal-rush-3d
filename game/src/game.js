@@ -27,19 +27,28 @@ const GOAL_X = FIELD.length / 2; // 30
 const HALF_W = FIELD.width / 2; // 20
 const GOAL_HALF = FIELD.goalWidth / 2; // 5
 
-// Balance (round 5): blue must be able to win the ball, keep it and gocek
-// past red — while red stays competitive. The browser test played 11 full
-// matches and blue NEVER won the ball once; the user confirmed it by hand.
+// Balance (round 6): the round 5 autopilot (blue 17-4, 75% possession)
+// measured an OPTIMAL blue that drives every player perfectly — but a
+// human only controls ONE blue player and the AI teammates did the rest.
+// In real play blue still lost the ball within ~15 s and red walked from
+// kickoff to the box. So: the press is a team effort (any blue counts for
+// pressure/fumble, helpers run at full speed and share the tackle window,
+// a second helper joins deep in blue's half, defenders drop goal-side),
+// the red carrier is slower under a double press, and blue keeps the ball
+// longer after a steal (1.6 s). Red still attacks and scores sometimes.
 const STEAL_DIST = 1.9; // controlled blue's tackle window (vs 1.35 for everyone)
 const TRAP_SPEED = 12; // a new owner can only trap a ball slower than a shot (13+)
 const PRESS_DIST = 2.6; // a red carrier slows + may fumble/pass when blue is this close
 const FUMBLE_RATE = 0.4; // per second, a pressed red carrier loses the ball
 const RED_PASS_RATE = 0.9; // per second, a pressed red carrier offloads it
-const RED_DRIBBLE_MUL = 0.95; // red dribbles a touch slower than it runs
+const RED_DRIBBLE_MUL = 1.0; // a red carrier dribbles at full running speed
 const RED_CHASE_BLUE_MUL = 0.85; // red chases a blue carrier a touch slower
 const PRESS_SLOW_MUL = 0.85; // a pressed red carrier slows further
-const BLUE_HELPER_MUL = 0.8; // nearest blue outfielder helps press
-const BLUE_PROTECT = 0.9; // seconds after a blue steal during which red can't take it
+const DOUBLE_PRESS_MUL = 0.95; // a carrier pressed by 2+ blues slows further still
+const HELPER_STEAL_DIST = 1.6; // pressing helpers' tackle window (between 1.35 and 1.9)
+const BLUE_HELPER_MUL = 0.95; // nearest blue outfielder helps press, near full speed
+const BLUE_HELPER2_MUL = 0.85; // second presser, when red is deep in blue's half
+const BLUE_PROTECT = 1.2; // seconds after a blue steal during which red can't take it
 const DASH_TIME = 0.45; // gocek burst length (s)
 const DASH_CD = 1.4; // gocek cooldown (s) so it can't be spammed
 const DASH_SPEED = 2.0; // gocek burst speed (x PLAYER_SPEED)
@@ -110,6 +119,8 @@ export function createGame(seed) {
         dashDirX: 1, dashDirZ: 0, // committed gocek direction
         dashAnim: 0, // gocek burst pose (visual only, world.js)
         stagger: 0, // beaten-defender slow timer (seconds)
+        readErr: 0, // keeper's misread of the current shot (drawn once per shot)
+        wasClosing: false, // keeper was tracking a fast closing ball last step
       });
     }
   }
@@ -136,6 +147,8 @@ export function resetPositions(state, kickoffTeam) {
     p.dashDirZ = 0;
     p.dashAnim = 0;
     p.stagger = 0;
+    p.readErr = 0;
+    p.wasClosing = false;
   }
   // Kickoff taker stands on the ball, so the kicking team starts in possession.
   const taker = state.players.find((p) => p.team === kickoffTeam && p.role === 'FW');
@@ -243,6 +256,19 @@ function goalkeeperAI(state, p, dt) {
   const ballDist = dist(p.x, p.z, b.x, b.z);
   const ballSpeed = Math.hypot(b.vx, b.vz);
   const closing = (p.team === 'blue' ? b.vx < -3 : b.vx > 3) && Math.abs(b.x - ownGoalX) < 14;
+  // One misread per shot: the keeper's error is drawn when a fast ball
+  // first starts closing in, then held for the whole flight. Re-drawing
+  // it every step averaged the noise out and made the keeper track the
+  // true crossing point almost perfectly (measured: 200/200 central
+  // shots saved even with a ±2 error).
+  if (closing && ballSpeed > 8) {
+    if (!p.wasClosing) {
+      p.readErr = (state.rng() - 0.5) * 4;
+      p.wasClosing = true;
+    }
+  } else {
+    p.wasClosing = false;
+  }
   // Dive cue (visual only — the save itself is unchanged): a fast ball heading
   // for the goal inside ~12 units commits the keeper to a dive toward the
   // ball's z. Refreshed while the threat lasts, decays in step().
@@ -263,13 +289,28 @@ function goalkeeperAI(state, p, dt) {
     let gz = clamp(b.z * 0.55, -6, 6);
     if (closing) {
       const t = Math.abs(b.x - ownGoalX) / Math.max(Math.abs(b.vx), 1);
-      // Imperfect reading of the shot: the keeper is sometimes a step off.
-      gz = clamp(b.z + b.vz * t + (state.rng() - 0.5) * 2.5, -6.5, 6.5);
+      // Imperfect reading of the shot: the keeper is a step or two off, so
+      // a well-placed shot can beat them — a shot straight at the keeper
+      // still gets saved. And a fast shot gives the keeper less time to
+      // get across: they can only shuffle at 80% of tracking speed toward
+      // the predicted spot.
+      gz = clamp(b.z + b.vz * t + p.readErr, -6.5, 6.5);
     }
-    moveToward(p, gx, gz, dt, closing ? chargeSpeed : trackSpeed);
+    const closeFast = closing && ballSpeed > 15;
+    // A fast shot gives the keeper little time to get across: they can
+    // only shuffle at 80% of tracking speed toward the predicted spot,
+    // so a well-placed shot into the corner can beat them while a shot
+    // straight at the keeper still gets saved.
+    const closeSpeed = closeFast ? trackSpeed * 0.8 : chargeSpeed;
+    moveToward(p, gx, gz, dt, closing ? closeSpeed : trackSpeed);
   }
-  // Clear the ball if it reaches the keeper.
-  if (ballDist < DRIBBLE_DIST && state.kickCooldown <= 0) {
+  // Clear the ball if it reaches the keeper — but only a ball the keeper
+  // can actually catch. The old check had no speed gate, so the keeper
+  // "caught" 28-speed shots out of the air (measured: 200/200 central
+  // shots from 15 out saved, 0 goals — shooting was pointless). A fast
+  // shot can only be blocked by the keeper's body (the pusher rule), not
+  // caught, like every other player (TRAP_SPEED gate in step()).
+  if (ballDist < DRIBBLE_DIST && ballSpeed < TRAP_SPEED && state.kickCooldown <= 0) {
     const upX = p.team === 'blue' ? 18 : -18;
     kickBall(state, p.x, p.z, upX, (state.rng() - 0.5) * 20, 0.75, 2.2, p);
     state.ball.lastTouch = p.team;
@@ -280,10 +321,18 @@ function fieldPlayerAI(state, p, dt, chaser, speedMul = 1) {
   const b = state.ball;
   const rng = state.rng;
   const attackX = p.team === 'blue' ? GOAL_X : -GOAL_X;
-  // How close the human-controlled blue player is — the press that slows a
-  // red carrier and can force a fumble or an offload.
-  const ctrlBlue = state.players[state.controlled];
-  const pressD = dist(p.x, p.z, ctrlBlue.x, ctrlBlue.z);
+  // How close the nearest blue player is — the press that slows a red
+  // carrier and can force a fumble or an offload. Round 5 only counted the
+  // human-controlled player, so a red carrier strolled past the AI
+  // teammates untouched; the press is a team effort now.
+  let pressD = Infinity;
+  let pressers = 0;
+  for (const q of state.players) {
+    if (q.team !== 'blue') continue;
+    const dq = dist(p.x, p.z, q.x, q.z);
+    if (dq < pressD) pressD = dq;
+    if (dq < PRESS_DIST) pressers += 1;
+  }
   const ownerTeam = state.lastOwnerIdx >= 0 ? state.players[state.lastOwnerIdx].team : null;
   if (chaser) {
     // Chase the ball, lead it slightly; once on it, dribble toward the goal
@@ -300,6 +349,7 @@ function fieldPlayerAI(state, p, dt, chaser, speedMul = 1) {
     if (p.team === 'red') {
       if (hasBall) mul *= RED_DRIBBLE_MUL;
       if (hasBall && pressD < PRESS_DIST) mul *= PRESS_SLOW_MUL;
+      if (hasBall && pressers >= 2) mul *= DOUBLE_PRESS_MUL;
       if (!hasBall && ownerTeam === 'blue') mul *= RED_CHASE_BLUE_MUL;
     }
     if (hasBall) {
@@ -313,7 +363,7 @@ function fieldPlayerAI(state, p, dt, chaser, speedMul = 1) {
     // With the ball: dribble at goal, shoot when in range.
     if (dist(p.x, p.z, b.x, b.z) < DRIBBLE_DIST && state.kickCooldown <= 0) {
       const goalDist = dist(b.x, b.z, attackX, 0);
-      if (goalDist < 16) {
+      if (goalDist < 22) {
         const aimZ = (rng() - 0.5) * 9;
         kickBall(state, p.x, p.z, attackX, aimZ, 0.65 + rng() * 0.35, 2.6, p);
         state.ball.lastTouch = p.team;
@@ -323,7 +373,7 @@ function fieldPlayerAI(state, p, dt, chaser, speedMul = 1) {
       }
       // A pressed red carrier far from goal offloads instead of dribbling
       // into the press — and the pass is imperfect, so blue can intercept it.
-      if (p.team === 'red' && goalDist > 16 && pressD < PRESS_DIST && state.rng() < RED_PASS_RATE * dt) {
+      if (p.team === 'red' && goalDist > 22 && pressD < PRESS_DIST && state.rng() < RED_PASS_RATE * dt) {
         let mate = null;
         let best = -Infinity;
         for (const q of state.players) {
@@ -349,6 +399,12 @@ function fieldPlayerAI(state, p, dt, chaser, speedMul = 1) {
     // stretching the defence instead of bunching centrally.
     tz = clamp(p.homeZ * 1.45 + (b.z - p.homeZ) * pull, -18, 18);
     tx = clamp(tx - 2, -28, 28);
+  } else if (p.team === 'blue' && p.role === 'DF' && ownerTeam === 'red') {
+    // Defenders drop goal-side when red attacks: stand between the ball
+    // and the blue goal instead of holding a formation spot, so a red
+    // carrier meets a defensive line instead of empty space.
+    tx = clamp(b.x - 7, -28, -6);
+    tz = clamp(b.z * 0.7 + p.homeZ * 0.3, -16, 16);
   } else if (p.team === 'blue' && p.role !== 'DF' && b.x > -5) {
     // Uncontrolled blue outfielders make a supporting run into open space:
     // push upfield into their own lane (opposite side from the ball carrier's
@@ -549,24 +605,30 @@ export function step(state, input, dt) {
 
   // Other blue players: the nearest outfielder helps press when red has the
   // ball — the human is the main defender, but the team no longer stands
-  // and watches a red carrier stroll through midfield. The rest hold
-  // support positions.
+  // and watches a red carrier stroll through midfield. A second presser
+  // joins when red is deep in blue's half (ball x < -8), so the carrier
+  // faces 2v1 instead of an open runway. Helpers get a mid-size tackle
+  // window (1.6): a helper that can only take the ball at 1.35 while the
+  // carrier runs at ~10 is decoration, not defence — but a full 1.9 window
+  // for two pressers made red unable to keep the ball at all (first round
+  // 6 tuning: optimal red 0 goals, human-like blue 85% possession).
   const ownerTeamNow = state.lastOwnerIdx >= 0 ? state.players[state.lastOwnerIdx].team : null;
   const redHasBall = ownerTeamNow === 'red' || (ownerTeamNow === null && state.ball.lastTouch === 'red');
-  let helper = null;
-  let helperD = Infinity;
+  const helpers = [];
   if (redHasBall) {
-    for (let i = 0; i < blues.length; i += 1) {
-      if (i === nearest || blues[i].role === 'GK') continue;
-      const d = dist(blues[i].x, blues[i].z, b.x, b.z);
-      if (d < helperD) { helperD = d; helper = blues[i]; }
-    }
+    const want = b.x < -8 ? 2 : 1;
+    const cands = blues
+      .map((p, i) => ({ p, i, d: dist(p.x, p.z, b.x, b.z) }))
+      .filter((c) => c.i !== nearest && c.p.role !== 'GK')
+      .sort((a, b2) => a.d - b2.d);
+    for (let k = 0; k < Math.min(want, cands.length); k += 1) helpers.push(cands[k].p);
   }
+  const helperSet = new Set(helpers);
   for (let i = 0; i < blues.length; i += 1) {
     if (i === nearest) continue;
     const p = blues[i];
     if (p.role === 'GK') goalkeeperAI(state, p, dt);
-    else if (p === helper) fieldPlayerAI(state, p, dt, true, BLUE_HELPER_MUL);
+    else if (helperSet.has(p)) fieldPlayerAI(state, p, dt, true, p === helpers[0] ? BLUE_HELPER_MUL : BLUE_HELPER2_MUL);
     else fieldPlayerAI(state, p, dt, false);
   }
 
@@ -584,8 +646,9 @@ export function step(state, input, dt) {
   }
 
   // Dribbling: the closest player to a slow ball carries it on their boot.
-  // Ownership rules (round 5):
-  // - The controlled blue player has a bigger tackle window (STEAL_DIST).
+  // Ownership rules (round 5, extended in round 6):
+  // - The controlled blue player — and the pressing helpers — have a bigger
+  //   tackle window (STEAL_DIST).
   // - A new owner can only trap a ball slower than a shot (TRAP_SPEED), so
   //   shots and hard passes can't be caught out of the air — but a dribbled
   //   ball can be tackled, because it moves at carrier speed, not shot speed.
@@ -608,7 +671,8 @@ export function step(state, input, dt) {
     for (const p of state.players) {
       if (state.blueProtect > 0 && p.team === 'red' && blueOwner) continue;
       const d = dist(p.x, p.z, b.x, b.z);
-      const radius = p === controlled ? STEAL_DIST : DRIBBLE_DIST;
+      const radius = p === controlled ? STEAL_DIST
+        : helperSet.has(p) ? HELPER_STEAL_DIST : DRIBBLE_DIST;
       if (d >= radius) continue;
       if (p !== prevOwner && ballSpeed >= TRAP_SPEED) continue;
       if (d < ownerD) { ownerD = d; owner = p; }
@@ -678,11 +742,14 @@ export function step(state, input, dt) {
     }
   }
 
-  // Pressure fumble: a red carrier pressed hard by the controlled blue
-  // player can lose the ball — it pops loose, and blue (right there, with
-  // the bigger tackle window) can collect it. Pressing must pay off.
+  // Pressure fumble: a red carrier pressed hard by blue can lose the
+  // ball — it pops loose, and blue (right there, with the bigger tackle
+  // window) can collect it. Pressing must pay off. Round 5 only counted
+  // the human-controlled player, so a carrier pressed by a teammate never
+  // lost the ball; any blue player pressing counts now.
   if (owner && owner.team === 'red' && state.kickCooldown <= 0) {
-    const pressD = dist(controlled.x, controlled.z, b.x, b.z);
+    let pressD = Infinity;
+    for (const q of blues) pressD = Math.min(pressD, dist(q.x, q.z, b.x, b.z));
     if (pressD < 2.2 && state.rng() < FUMBLE_RATE * dt) {
       const away = Math.atan2(b.z - controlled.z, b.x - controlled.x);
       b.vx = Math.cos(away) * 4 + (state.rng() - 0.5) * 4;

@@ -14,8 +14,8 @@
      background + border + shadow, min-width 340px) covered the middle of
      the pitch from the broadcast camera. Now only the team names, the
      score and the clock show, with a text shadow so they stay readable
-     over the grass. The white score pill itself stays: it is the score,
-     not a backdrop. */
+     over the grass. Round 6: the white score pill is gone too — the score
+     is plain floating text like the team names and the clock. */
   #scoreboard { position: fixed; top: 10px; left: 50%; transform: translateX(-50%);
     background: none; border: none; border-radius: 0; padding: 0; text-align: center; z-index: 5;
     box-shadow: none; min-width: 0;
@@ -24,13 +24,20 @@
     font-weight: 800; font-size: 20px; letter-spacing: 0.5px; }
   #scoreboard .team-blue { color: #7db4ff; }
   #scoreboard .team-red { color: #ff8a8a; }
-  #scoreboard .score { font-size: 28px; font-weight: 900; background: #fff; color: #111;
-    border-radius: 8px; padding: 0 12px; line-height: 1.25; }
+  #scoreboard .score { font-size: 28px; font-weight: 900; color: #fff; line-height: 1.25; }
   #clock { font-size: 15px; font-weight: 700; color: #fde68a; margin-top: 2px; letter-spacing: 1px; }
   #charge-wrap { height: 6px; background: rgba(255,255,255,0.2); border-radius: 3px;
     margin-top: 6px; overflow: hidden; opacity: 0; transition: opacity 0.15s; }
   #charge-wrap.show { opacity: 1; }
   #charge-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #fde047, #f97316); }
+
+  /* Fullscreen toggle: small corner button so the player can leave
+     fullscreen again (Esc also works). Top-right, clear of the scoreboard. */
+  #btn-fullscreen { position: fixed; top: 10px; right: 10px; z-index: 5;
+    width: 36px; height: 36px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.35);
+    background: rgba(10, 20, 14, 0.55); color: #fff; font-size: 18px; line-height: 1;
+    cursor: pointer; display: flex; align-items: center; justify-content: center; padding: 0; }
+  #btn-fullscreen:hover { background: rgba(255,255,255,0.25); }
 
   /* Hint bar */
   #hint { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
@@ -123,7 +130,7 @@
     #banner-sub { font-size: 18px; }
     #scoreboard { top: 8px; }
     #scoreboard .teams { font-size: 15px; gap: 8px; }
-    #scoreboard .score { font-size: 20px; padding: 0 8px; }
+    #scoreboard .score { font-size: 20px; }
     #clock { font-size: 13px; }
     .overlay button { font-size: 18px; padding: 12px 30px; }
   }
@@ -142,6 +149,8 @@
   <div id="clock">02:00</div>
   <div id="charge-wrap"><div id="charge-fill"></div></div>
 </div>
+
+<button id="btn-fullscreen" type="button" aria-label="Toggle fullscreen" title="Fullscreen">⛶</button>
 
 <div id="banner" aria-hidden="true"><div id="banner-text">GOOOL!</div><div id="banner-sub"></div></div>
 <div id="flash" aria-hidden="true"></div>

@@ -343,10 +343,57 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function startGame() {
+  // Entering the match fills the screen (on phones it hides the browser
+  // chrome), so the game is the whole display. requestFullscreen must run
+  // inside the click/key gesture that starts the game, which startGame is.
+  // If fullscreen is refused or unavailable the game still starts
+  // normally — fullscreen is a bonus, never a gate.
+  enterFullscreen();
   startMatch(state);
   screen = 'play';
   status.textContent = 'Playing. Biru FC versus Merah Utd. Two minutes, first to three.';
 }
+
+// ---- Fullscreen toggle (corner button + Esc, which the browser handles) ----
+function isFullscreen() {
+  return !!(document.fullscreenElement || document.webkitFullscreenElement
+    || document.mozFullScreenElement || document.msFullscreenElement);
+}
+function enterFullscreen() {
+  if (isFullscreen()) return;
+  const el = document.documentElement;
+  const req = el.requestFullscreen || el.webkitRequestFullscreen
+    || el.mozRequestFullScreen || el.msRequestFullscreen;
+  if (!req) return;
+  try {
+    const p = req.call(el);
+    if (p && p.catch) p.catch(() => { /* refused — play inline */ });
+  } catch { /* unavailable — play inline */ }
+}
+function exitFullscreen() {
+  if (!isFullscreen()) return;
+  const exit = document.exitFullscreen || document.webkitExitFullscreen
+    || document.mozCancelFullScreen || document.msExitFullscreen;
+  if (!exit) return;
+  try {
+    const p = exit.call(document);
+    if (p && p.catch) p.catch(() => {});
+  } catch { /* ignore */ }
+}
+const fsBtn = el('btn-fullscreen');
+function syncFsBtn() {
+  if (fsBtn) fsBtn.textContent = isFullscreen() ? '⤢' : '⛶';
+}
+if (fsBtn) {
+  fsBtn.addEventListener('click', () => {
+    audio();
+    if (isFullscreen()) exitFullscreen();
+    else enterFullscreen();
+  });
+}
+document.addEventListener('fullscreenchange', syncFsBtn);
+document.addEventListener('webkitfullscreenchange', syncFsBtn);
+document.addEventListener('mozfullscreenchange', syncFsBtn);
 
 // ---- Screenshot staging ----
 // Plays the real rules forward with the autopilot, so each shot is what a real

@@ -120,15 +120,26 @@ function numberSprite(num, color) {
   return sprite;
 }
 
-function makePlayerMesh(team, num) {
-  const stripe = team === 'blue'
-    ? stripeTexture('#2563eb', '#f8fafc')
-    : stripeTexture('#dc2626', '#f8fafc');
+function makePlayerMesh(team, num, role) {
+  // Keepers wear a solid jersey in a different colour from the outfield
+  // players, so they are recognisable at a glance: bright yellow for the
+  // blue keeper, bright orange for the red keeper. Both stand out against
+  // the green pitch and against the striped blue/red shirts — and a solid
+  // shirt reads differently from a striped one even at a distance. Visual
+  // only: the keeper still defends the same goal the same way.
+  const isGK = role === 'GK';
+  const jerseyMat = isGK
+    ? new THREE.MeshLambertMaterial({ color: team === 'blue' ? 0xeab308 : 0xf97316 })
+    : new THREE.MeshLambertMaterial({
+      map: team === 'blue'
+        ? stripeTexture('#2563eb', '#f8fafc')
+        : stripeTexture('#dc2626', '#f8fafc'),
+    });
   const shorts = team === 'blue' ? 0x172554 : 0x111827;
   const group = new THREE.Group();
 
-  // Blocky torso: box with striped jersey texture.
-  const bodyMat = new THREE.MeshLambertMaterial({ map: stripe });
+  // Blocky torso: box with striped jersey texture (solid for keepers).
+  const bodyMat = jerseyMat;
   const body = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.95, 0.55), bodyMat);
   body.position.y = 1.28;
   body.castShadow = true;
@@ -160,7 +171,7 @@ function makePlayerMesh(team, num) {
   // (geometry translated down, pivot at the top of the box).
   const armGeo = new THREE.BoxGeometry(0.24, 0.78, 0.24);
   armGeo.translate(0, -0.39, 0);
-  const armMat = new THREE.MeshLambertMaterial({ map: stripe });
+  const armMat = jerseyMat;
   const armL = new THREE.Mesh(armGeo, armMat);
   armL.position.set(-0.62, 1.66, 0);
   armL.castShadow = true;
@@ -179,7 +190,8 @@ function makePlayerMesh(team, num) {
   legR.position.set(0.22, 0.72, 0);
   group.add(legL, legR);
 
-  const badge = numberSprite(num, team === 'blue' ? '#1d4ed8' : '#b91c1c');
+  // Dark badge on keepers so the white number reads on yellow/orange.
+  const badge = numberSprite(num, isGK ? '#111827' : team === 'blue' ? '#1d4ed8' : '#b91c1c');
   badge.position.y = 3.0;
   group.add(badge);
 
@@ -457,6 +469,45 @@ export function createWorld(canvas) {
   }
   const trailHistory = [];
 
+  // Gocek (dash) burst effects: afterimage ghosts, dust puffs and speed
+  // lines that fire while a player is dashing, so a tap-Shift dash reads
+  // as a burst — clearly different from hold-Shift sprint, which only
+  // leans the runner forward. Visual only; the burst itself lives in game.js.
+  const DASH_GHOST_N = 6;
+  const dashGhosts = [];
+  for (let i = 0; i < DASH_GHOST_N; i += 1) {
+    const ghost = new THREE.Mesh(
+      new THREE.BoxGeometry(0.95, 1.9, 0.55),
+      new THREE.MeshBasicMaterial({ color: 0x93c5fd, transparent: true, opacity: 0 }),
+    );
+    ghost.visible = false;
+    scene.add(ghost);
+    dashGhosts.push({ mesh: ghost, life: 0 });
+  }
+  let dashGhostNext = 0;
+  const DASH_DUST_N = 10;
+  const dashDust = [];
+  for (let i = 0; i < DASH_DUST_N; i += 1) {
+    const puff = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 8, 6),
+      new THREE.MeshBasicMaterial({ color: 0xd6c9a8, transparent: true, opacity: 0 }),
+    );
+    puff.visible = false;
+    scene.add(puff);
+    dashDust.push({ mesh: puff, life: 0, vx: 0, vy: 0, vz: 0 });
+  }
+  let dashDustNext = 0;
+  const dashLines = [];
+  for (let i = 0; i < 3; i += 1) {
+    const ln = new THREE.Mesh(
+      new THREE.BoxGeometry(2.4, 0.07, 0.07),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0 }),
+    );
+    ln.visible = false;
+    scene.add(ln);
+    dashLines.push(ln);
+  }
+
   // Players and ball.
   const playerMeshes = [];
   const ball = new THREE.Mesh(
@@ -490,7 +541,7 @@ export function createWorld(canvas) {
     renderer,
     buildPlayers(players) {
       for (const p of players) {
-        const mesh = makePlayerMesh(p.team, p.num);
+        const mesh = makePlayerMesh(p.team, p.num, p.role);
         scene.add(mesh.group);
         playerMeshes.push(mesh);
       }
@@ -675,7 +726,9 @@ export function createWorld(canvas) {
         // Gocek (dash): burst pose — the body leans hard into the burst,
         // legs drive and arms sweep back (visual only; the speed and the
         // beaten-defender stagger live in game.js). Yields to a kick
-        // follow-through, like the receive pose does.
+        // follow-through, like the receive pose does. Plus the burst
+        // effects: an afterimage ghost at the player's spot and a dust
+        // puff at the feet, so the dash is unmissable on screen.
         if (p.dashAnim > 0 && p.kickAnim <= 0) {
           const dp = 1 - p.dashAnim / 0.45;
           const burst = Math.sin(dp * Math.PI);
@@ -683,7 +736,22 @@ export function createWorld(canvas) {
           mesh.legR.rotation.x = 1.2 * burst;
           mesh.armL.rotation.x = 0.9 * burst;
           mesh.armR.rotation.x = 0.9 * burst;
-          mesh.group.rotation.x = Math.max(mesh.group.rotation.x, 0.3 * burst);
+          mesh.group.rotation.x = Math.max(mesh.group.rotation.x, 0.45 * burst);
+          const g = dashGhosts[dashGhostNext];
+          dashGhostNext = (dashGhostNext + 1) % DASH_GHOST_N;
+          g.mesh.visible = true;
+          g.mesh.position.set(p.x, 0.95, p.z);
+          g.mesh.rotation.y = mesh.group.rotation.y;
+          g.life = 0.35;
+          const d = dashDust[dashDustNext];
+          dashDustNext = (dashDustNext + 1) % DASH_DUST_N;
+          d.mesh.visible = true;
+          d.mesh.position.set(p.x - p.faceX * 0.6, 0.15, p.z - p.faceZ * 0.6);
+          d.vx = -p.faceX * 1.5;
+          d.vy = 1.2;
+          d.vz = -p.faceZ * 1.5;
+          d.life = 0.5;
+          d.mesh.scale.set(1, 1, 1);
         }
         // Shot wind-up while the controlled player charges (visual only):
         // the striking leg cocks back and the body leans back, so the blue
@@ -710,6 +778,49 @@ export function createWorld(canvas) {
         // Ring under the controlled player so the eye finds them.
         mesh.body.material.emissive = new THREE.Color(0x000000);
       }
+      // --- Gocek burst effects: fade the afterimages and dust, and lay
+      // speed lines behind whoever is dashing right now.
+      for (const g of dashGhosts) {
+        if (g.life > 0) {
+          g.life -= dt;
+          g.mesh.material.opacity = Math.max(0, (g.life / 0.35) * 0.5);
+          if (g.life <= 0) g.mesh.visible = false;
+        }
+      }
+      for (const d of dashDust) {
+        if (d.life > 0) {
+          d.life -= dt;
+          d.mesh.position.x += d.vx * dt;
+          d.mesh.position.y += d.vy * dt;
+          d.mesh.position.z += d.vz * dt;
+          d.mesh.material.opacity = Math.max(0, (d.life / 0.5) * 0.6);
+          const s = 1 + (0.5 - d.life) * 1.6;
+          d.mesh.scale.set(s, s, s);
+          if (d.life <= 0) d.mesh.visible = false;
+        }
+      }
+      let dasher = null;
+      for (const p of state.players) {
+        if (p.dashAnim > 0.02) { dasher = p; break; }
+      }
+      dashLines.forEach((ln, i) => {
+        if (dasher) {
+          const lat = (i - 1) * 0.7;
+          const px = -dasher.faceZ;
+          const pz = dasher.faceX;
+          ln.visible = true;
+          ln.position.set(
+            dasher.x - dasher.faceX * (1.6 + i * 0.9) + px * lat,
+            0.9 + i * 0.35,
+            dasher.z - dasher.faceZ * (1.6 + i * 0.9) + pz * lat,
+          );
+          ln.rotation.y = Math.atan2(-dasher.faceZ, dasher.faceX);
+          ln.material.opacity = 0.55 * (dasher.dashAnim / 0.45);
+          ln.scale.x = 0.6 + 0.4 * (dasher.dashAnim / 0.45);
+        } else {
+          ln.visible = false;
+        }
+      });
       // Highlight the controlled blue player with a small ring.
       if (!this._ring) {
         this._ring = new THREE.Mesh(
