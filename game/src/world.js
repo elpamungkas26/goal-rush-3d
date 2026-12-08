@@ -2,7 +2,7 @@
 // blue stepped stands, 3D goals with nets, a textured ball, shadows, and a broadcast
 // camera that follows the ball (slow orbit on the title screen). No network use —
 // everything is procedural.
-import * as THREE from '../vendor/three.module.js';
+import * as THREE from '../vendor/three.module.min.js';
 import { FIELD, BALL_R } from './game.js';
 
 const GOAL_X = FIELD.length / 2;

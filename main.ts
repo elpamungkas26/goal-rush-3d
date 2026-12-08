@@ -1,12 +1,11 @@
-// A working best-game-01 entry (Node 22, standard library only): the game is this directory's
-// game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
-// modules, no library and no network request), and the program hands it in. It copies game/ and
-// screenshots/ from beside this file to /output and writes /output/dossier.json, the summary the
-// judge reads, with the vendored make.fun library. A starting point, not a winner: Block Dodger, a
-// plain 2D canvas game where a paddle dodges falling blocks and catches coins, with a title screen,
-// score, lives and levels, game over and restart, flat colours and no sound. Build your own game
-// (any genre, any library you vendor under game/, or none), put your 3 or 4 PNG or JPEG screenshots
-// in screenshots/ (the first by name is the cover) and run it.
+// Goal Rush 3D, a best-game-01 entry (Node 22, standard library only): a blocky 3D
+// mini-soccer game — 5v5, BIRU FC versus MERAH UTD, a 2:00 clock, first to 3 — as plain
+// static files under game/ that a desktop browser loads offline (game/index.html and its ES
+// modules, no network request). Its only library, Three.js 0.187, is vendored as the minified
+// build game/vendor/three.module.min.js; the transcript gate leaves *.min.js out of its count
+// but counts every other vendored file, library included (RULES.txt). This program hands the
+// game in: it copies game/ and screenshots/ from beside this file to /output and writes
+// /output/dossier.json, the summary the judge reads, with the vendored make.fun library.
 //
 // Serve it locally with `node serve.ts`, then open http://localhost:8080.
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
@@ -21,6 +20,20 @@ import { DOSSIER_MAX_BYTES, DOSSIER_MAX_IMAGES, DossierError, GAME_PATH_MAX_BYTE
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+
+// The only library the game vendors is Three.js, as the minified build
+// game/vendor/three.module.min.js. The transcript gate leaves *.min.js out of its count
+// but counts every other vendored file, library included (RULES.txt), so a library that is
+// not a minified *.min.js build would fail the gate: refuse it here, before anything is copied.
+const vendorDir = join(here, 'game', 'vendor');
+if (existsSync(vendorDir)) {
+  for (const name of readdirSync(vendorDir)) {
+    if (name.endsWith('.js') && !name.endsWith('.min.js')) {
+      console.error(`main.ts: game/vendor/${name} is a library that is not a minified *.min.js build; vendor it minified (RULES.txt).`);
+      process.exit(1);
+    }
+  }
+}
 
 mkdirSync(out, { recursive: true });
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
