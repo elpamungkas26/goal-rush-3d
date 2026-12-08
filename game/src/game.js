@@ -59,12 +59,14 @@ export function createGame(seed) {
     phase: 'title', // title | play | goal | fulltime
     clock: MATCH_SECONDS,
     score: { blue: 0, red: 0 },
-    ball: { x: 0, y: BALL_R, z: 0, vx: 0, vy: 0, vz: 0, lastTouch: null },
+    ball: { x: 0, y: BALL_R, z: 0, vx: 0, vy: 0, vz: 0, lastTouch: null, lastTouchPlayer: null },
     players: [],
     controlled: 4, // index into players (blue FW by default)
     charge: 0, // 0..1 while Space is held near the ball
     celebrate: 0,
     scorer: null,
+    scorerNum: null, // shirt number of the goal scorer (banner + confetti)
+    scorerRole: null, // GK | DF | MF | FW of the scorer
     crowd: 0, // seconds of crowd cheering left (drives the stands in world.js)
     kickoffTeam: 'blue',
     kickCooldown: 0,
@@ -79,6 +81,7 @@ export function createGame(seed) {
         faceX: team === 'blue' ? 1 : -1, faceZ: 0,
         runPhase: rng() * 6.28, speed: 0, celebrate: 0,
         dive: 0, diveDir: 0, // keeper dive animation state (visual only)
+        kickAnim: 0, // follow-through swing after a kick (visual only, world.js)
       });
     }
   }
@@ -97,6 +100,7 @@ export function resetPositions(state, kickoffTeam) {
     p.celebrate = 0;
     p.dive = 0;
     p.diveDir = 0;
+    p.kickAnim = 0;
   }
   // Kickoff taker stands on the ball, so the kicking team starts in possession.
   const taker = state.players.find((p) => p.team === kickoffTeam && p.role === 'FW');
@@ -109,6 +113,7 @@ export function resetPositions(state, kickoffTeam) {
   state.ball.vy = 0;
   state.ball.vz = 0;
   state.ball.lastTouch = null;
+  state.ball.lastTouchPlayer = null;
   state.kickCooldown = 0;
   state.charge = 0;
 }
@@ -118,6 +123,8 @@ export function startMatch(state) {
   state.score.red = 0;
   state.clock = MATCH_SECONDS;
   state.scorer = null;
+  state.scorerNum = null;
+  state.scorerRole = null;
   state.result = '';
   state.crowd = 0;
   resetPositions(state, 'blue');
@@ -134,6 +141,11 @@ function endMatch(state) {
 function doGoal(state, team) {
   state.score[team] += 1;
   state.scorer = team;
+  // Who scored, for the banner: the player who last touched the ball, when
+  // they are on the scoring team (a ball that flies in untouched has none).
+  const hero = state.ball.lastTouchPlayer;
+  state.scorerNum = hero && hero.team === team ? hero.num : null;
+  state.scorerRole = hero && hero.team === team ? hero.role : null;
   state.phase = 'goal';
   state.celebrate = 2.8;
   state.crowd = 2.8; // stands erupt for the whole celebration window
@@ -141,7 +153,7 @@ function doGoal(state, team) {
   for (const p of state.players) p.celebrate = p.team === team ? 2.8 : 0;
 }
 
-function kickBall(state, fromX, fromZ, targetX, targetZ, power, lift) {
+function kickBall(state, fromX, fromZ, targetX, targetZ, power, lift, player) {
   const b = state.ball;
   const dx = targetX - fromX;
   const dz = targetZ - fromZ;
@@ -150,7 +162,11 @@ function kickBall(state, fromX, fromZ, targetX, targetZ, power, lift) {
   b.vx = (dx / d) * speed;
   b.vz = (dz / d) * speed;
   b.vy = lift * (0.5 + power);
-  b.lastTouch = 'blue';
+  if (player) {
+    b.lastTouch = player.team;
+    b.lastTouchPlayer = { team: player.team, num: player.num, role: player.role };
+    player.kickAnim = 0.28; // follow-through swing (visual only, world.js)
+  }
   state.kickCooldown = 0.3;
 }
 
@@ -214,7 +230,7 @@ function goalkeeperAI(state, p, dt) {
   // Clear the ball if it reaches the keeper.
   if (ballDist < DRIBBLE_DIST && state.kickCooldown <= 0) {
     const upX = p.team === 'blue' ? 18 : -18;
-    kickBall(state, p.x, p.z, upX, (state.rng() - 0.5) * 20, 0.75, 2.2);
+    kickBall(state, p.x, p.z, upX, (state.rng() - 0.5) * 20, 0.75, 2.2, p);
     state.ball.lastTouch = p.team;
   }
 }
@@ -240,7 +256,7 @@ function fieldPlayerAI(state, p, dt, chaser) {
       const goalDist = dist(b.x, b.z, attackX, 0);
       if (goalDist < 16) {
         const aimZ = (rng() - 0.5) * 9;
-        kickBall(state, p.x, p.z, attackX, aimZ, 0.65 + rng() * 0.35, 2.6);
+        kickBall(state, p.x, p.z, attackX, aimZ, 0.65 + rng() * 0.35, 2.6, p);
         state.ball.lastTouch = p.team;
       } else {
         p.faceX = attackX > 0 ? 1 : -1;
@@ -348,6 +364,7 @@ export function step(state, input, dt) {
     for (const p of state.players) {
       if (p.celebrate > 0) p.celebrate -= dt;
       if (p.dive > 0) p.dive -= dt;
+      if (p.kickAnim > 0) p.kickAnim -= dt;
     }
     events |= stepBall(state, dt);
     if (state.celebrate <= 0) {
@@ -365,7 +382,10 @@ export function step(state, input, dt) {
 
   state.clock -= dt;
   if (state.crowd > 0) state.crowd -= dt;
-  for (const p of state.players) if (p.dive > 0) p.dive -= dt;
+  for (const p of state.players) {
+    if (p.dive > 0) p.dive -= dt;
+    if (p.kickAnim > 0) p.kickAnim -= dt;
+  }
   if (state.clock <= 0) {
     state.clock = 0;
     endMatch(state);
@@ -401,8 +421,10 @@ export function step(state, input, dt) {
     controlled.x = clamp(controlled.x, -29.4, 29.4);
     controlled.z = clamp(controlled.z, -19.4, 19.4);
     controlled.speed = Math.hypot(controlled.vx, controlled.vz);
-    controlled.faceX = controlled.vx / (controlled.speed || 1);
-    controlled.faceZ = controlled.vz / (controlled.speed || 1);
+    if (controlled.speed > 0.5) {
+      controlled.faceX = controlled.vx / controlled.speed;
+      controlled.faceZ = controlled.vz / controlled.speed;
+    }
     controlled.runPhase += controlled.speed * dt * 1.9;
   } else {
     controlled.vx *= Math.exp(-8 * dt);
@@ -446,6 +468,11 @@ export function step(state, input, dt) {
   if (owner) {
     const fx = owner.speed > 0.5 ? owner.faceX : owner.team === 'blue' ? 1 : -1;
     const fz = owner.speed > 0.5 ? owner.faceZ : 0;
+    // Ball glued to the boot anchor: the dribble-in goal (ball 1.05 ahead of
+    // the carrier crossing the line first) only works with an exact anchor —
+    // any lag or facing smoothing in game state lets defenders intercept it
+    // (measured: lag and/or smoothed facing drop autopilot goals 13 -> 0
+    // over 20 matches). The "natural lag" feel is visual-only, in world.js.
     b.x = owner.x + fx * 1.05;
     b.z = owner.z + fz * 1.05;
     b.y = BALL_R;
@@ -499,7 +526,7 @@ export function step(state, input, dt) {
     // Aim across the goal mouth with the player's facing: run down a wing and
     // shoot and the ball goes to the far corner.
     const aimZ = clamp(b.z + controlled.faceZ * 8 + (state.rng() - 0.5) * 1.5, -4.2, 4.2);
-    kickBall(state, controlled.x, controlled.z, GOAL_X, aimZ, 0.25 + input.shootPower * 0.75, 2.6);
+    kickBall(state, controlled.x, controlled.z, GOAL_X, aimZ, 0.25 + input.shootPower * 0.75, 2.6, controlled);
     state.ball.lastTouch = 'blue';
     events |= EVENT_KICK;
   } else if (input.pass && nearBall) {
@@ -517,14 +544,14 @@ export function step(state, input, dt) {
       if (s > bestScore) { bestScore = s; best = p; }
     }
     if (best) {
-      kickBall(state, controlled.x, controlled.z, best.x, best.z, 0.35, 0.8);
+      kickBall(state, controlled.x, controlled.z, best.x, best.z, 0.35, 0.8, controlled);
       state.ball.lastTouch = 'blue';
       events |= EVENT_PASS;
     }
   } else if (input.click && nearBall) {
     const d = dist(controlled.x, controlled.z, input.click.x, input.click.z);
     const power = clamp(d / 30, 0.3, 1);
-    kickBall(state, controlled.x, controlled.z, input.click.x, input.click.z, power, 1.6);
+    kickBall(state, controlled.x, controlled.z, input.click.x, input.click.z, power, 1.6, controlled);
     state.ball.lastTouch = 'blue';
     events |= EVENT_KICK;
   }

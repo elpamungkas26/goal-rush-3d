@@ -151,15 +151,18 @@ function makePlayerMesh(team, num) {
   hair.position.y = 2.42;
   group.add(hair);
 
-  // Blocky arms, static at the sides.
+  // Blocky arms, pivoted at the shoulder so they can swing while running
+  // (geometry translated down, pivot at the top of the box).
   const armGeo = new THREE.BoxGeometry(0.24, 0.78, 0.24);
+  armGeo.translate(0, -0.39, 0);
   const armMat = new THREE.MeshLambertMaterial({ map: stripe });
-  for (const ax of [-0.62, 0.62]) {
-    const arm = new THREE.Mesh(armGeo, armMat);
-    arm.position.set(ax, 1.28, 0);
-    arm.castShadow = true;
-    group.add(arm);
-  }
+  const armL = new THREE.Mesh(armGeo, armMat);
+  armL.position.set(-0.62, 1.66, 0);
+  armL.castShadow = true;
+  const armR = new THREE.Mesh(armGeo, armMat);
+  armR.position.set(0.62, 1.66, 0);
+  armR.castShadow = true;
+  group.add(armL, armR);
 
   // Legs pivot at the hip so they can swing while running.
   const legGeo = new THREE.BoxGeometry(0.3, 0.72, 0.3);
@@ -175,7 +178,7 @@ function makePlayerMesh(team, num) {
   badge.position.y = 3.0;
   group.add(badge);
 
-  return { group, legL, legR, body };
+  return { group, legL, legR, armL, armR, body };
 }
 
 function makeGoal(side, netTex) {
@@ -376,23 +379,57 @@ export function createWorld(canvas) {
   crowd.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   scene.add(crowd);
 
-  // Goal confetti: a Points burst in the scoring team's colours, fired from
-  // the goal mouth when the phase flips to 'goal'. Lives ~2.8 s (the
-  // celebration window), then hides until the next goal.
-  const CONFETTI_N = 140;
+  // Goal confetti: a big Points burst in the scoring team's colours, fired
+  // from the goal mouth when the phase flips to 'goal', then a second rain
+  // over the middle of the pitch so the sky stays full for the whole ~3 s
+  // celebration window. Lives 3 s, then hides until the next goal.
+  const CONFETTI_N = 320;
   const confettiGeo = new THREE.BufferGeometry();
   const confettiPos = new Float32Array(CONFETTI_N * 3);
   const confettiCol = new Float32Array(CONFETTI_N * 3);
   confettiGeo.setAttribute('position', new THREE.BufferAttribute(confettiPos, 3));
   confettiGeo.setAttribute('color', new THREE.BufferAttribute(confettiCol, 3));
   const confetti = new THREE.Points(confettiGeo, new THREE.PointsMaterial({
-    size: 0.55, vertexColors: true, transparent: true, opacity: 0.95, sizeAttenuation: true,
+    size: 0.65, vertexColors: true, transparent: true, opacity: 0.95, sizeAttenuation: true,
   }));
   confetti.visible = false;
   confetti.frustumCulled = false;
   scene.add(confetti);
   const confettiVel = new Float32Array(CONFETTI_N * 3);
   let confettiLife = 0;
+  let confettiBursts = 0;
+
+  // (Re)launch the confetti: from the goal mouth on a goal, then a second
+  // rain over the centre of the pitch. Gold is weighted double in the
+  // palette so the burst reads as a celebration, not just team colours.
+  function burstConfetti(state, fromGoal) {
+    const palette = state.scorer === 'red'
+      ? [[0.86, 0.15, 0.15], [1, 1, 1], [0.99, 0.88, 0.28], [0.99, 0.88, 0.28]]
+      : [[0.15, 0.39, 0.92], [1, 1, 1], [0.99, 0.88, 0.28], [0.99, 0.88, 0.28]];
+    const gx = state.scorer === 'blue' ? GOAL_X : -GOAL_X;
+    const col = new THREE.Color();
+    for (let i = 0; i < CONFETTI_N; i += 1) {
+      if (fromGoal) {
+        confettiPos[i * 3] = gx + (Math.random() - 0.5) * 6;
+        confettiPos[i * 3 + 1] = 3 + Math.random() * 5;
+        confettiPos[i * 3 + 2] = (Math.random() - 0.5) * 12;
+      } else {
+        confettiPos[i * 3] = (Math.random() - 0.5) * 34;
+        confettiPos[i * 3 + 1] = 8 + Math.random() * 6;
+        confettiPos[i * 3 + 2] = (Math.random() - 0.5) * 24;
+      }
+      confettiVel[i * 3] = (Math.random() - 0.5) * 12;
+      confettiVel[i * 3 + 1] = 2 + Math.random() * 7;
+      confettiVel[i * 3 + 2] = (Math.random() - 0.5) * 12;
+      col.setRGB(...palette[i % palette.length]);
+      confettiCol[i * 3] = col.r;
+      confettiCol[i * 3 + 1] = col.g;
+      confettiCol[i * 3 + 2] = col.b;
+    }
+    confettiGeo.attributes.position.needsUpdate = true;
+    confettiGeo.attributes.color.needsUpdate = true;
+    confetti.visible = true;
+  }
 
   // Ball trail: 8 fading ghost balls behind a fast ball so shots are readable.
   const trailGhosts = [];
@@ -415,11 +452,15 @@ export function createWorld(canvas) {
   );
   ball.castShadow = true;
   scene.add(ball);
+  // Rendered ball position: lags the game ball slightly while being dribbled
+  // (natural trailing touch at the feet), snaps to it on shots/passes so
+  // flight stays true. Visual only — game logic keeps the exact anchor.
 
   const raycaster = new THREE.Raycaster();
   const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
   const camTarget = new THREE.Vector3(0, 0, 0);
   const camPos = new THREE.Vector3(0, 30, 42);
+  const ballVisual = new THREE.Vector3(0, BALL_R, 0);
   let ballSpinAxis = new THREE.Vector3(0, 1, 0);
 
   function resize() {
@@ -452,8 +493,29 @@ export function createWorld(canvas) {
     },
     update(state, dt, time) {
       const b = state.ball;
-      ball.position.set(b.x, b.y, b.z);
       const speed = Math.hypot(b.vx, b.vz);
+      // Visual dribble lag: only while a player has the ball at their feet
+      // (slow ball, carrier within reach) does the rendered ball trail the
+      // game ball; otherwise it snaps so shots and loose balls stay true.
+      let dribbling = speed < 12;
+      if (dribbling) {
+        let near = false;
+        for (const p of state.players) {
+          const dx = p.x - b.x;
+          const dz = p.z - b.z;
+          if (dx * dx + dz * dz < 1.35 * 1.35) { near = true; break; }
+        }
+        dribbling = near;
+      }
+      if (dribbling) {
+        const k = 1 - Math.exp(-25 * dt);
+        ballVisual.x += (b.x - ballVisual.x) * k;
+        ballVisual.y += (b.y - ballVisual.y) * k;
+        ballVisual.z += (b.z - ballVisual.z) * k;
+      } else {
+        ballVisual.set(b.x, b.y, b.z);
+      }
+      ball.position.set(ballVisual.x, ballVisual.y, ballVisual.z);
       if (speed > 0.5) {
         ballSpinAxis.set(b.vz, 0, -b.vx).normalize();
         ball.rotateOnWorldAxis(ballSpinAxis, (speed * dt) / BALL_R);
@@ -475,36 +537,23 @@ export function createWorld(canvas) {
         }
       });
 
-      // --- Confetti: fire once when the phase flips into 'goal', in the
-      // scoring team's colours, from above the goal mouth.
+      // --- Confetti: fire once when the phase flips into 'goal', then a
+      // second rain halfway through so the celebration never goes quiet.
       if (state.phase === 'goal' && this._lastPhase !== 'goal') {
-        const palette = state.scorer === 'red'
-          ? [[0.86, 0.15, 0.15], [1, 1, 1], [0.99, 0.88, 0.28]]
-          : [[0.15, 0.39, 0.92], [1, 1, 1], [0.99, 0.88, 0.28]];
-        const gx = state.scorer === 'blue' ? GOAL_X : -GOAL_X;
-        const col = new THREE.Color();
-        for (let i = 0; i < CONFETTI_N; i += 1) {
-          confettiPos[i * 3] = gx + (Math.random() - 0.5) * 4;
-          confettiPos[i * 3 + 1] = 3 + Math.random() * 4;
-          confettiPos[i * 3 + 2] = (Math.random() - 0.5) * 9;
-          confettiVel[i * 3] = (Math.random() - 0.5) * 9;
-          confettiVel[i * 3 + 1] = 2 + Math.random() * 6;
-          confettiVel[i * 3 + 2] = (Math.random() - 0.5) * 9;
-          col.setRGB(...palette[i % palette.length]);
-          confettiCol[i * 3] = col.r;
-          confettiCol[i * 3 + 1] = col.g;
-          confettiCol[i * 3 + 2] = col.b;
-        }
-        confettiGeo.attributes.position.needsUpdate = true;
-        confettiGeo.attributes.color.needsUpdate = true;
-        confetti.visible = true;
-        confettiLife = 2.8;
+        burstConfetti(state, true);
+        confettiBursts = 1;
+        confettiLife = 3.0;
       }
       this._lastPhase = state.phase;
       if (confetti.visible) {
         confettiLife -= dt;
+        if (confettiLife < 1.6 && confettiBursts < 2) {
+          burstConfetti(state, false);
+          confettiBursts = 2;
+          confettiLife = Math.max(confettiLife, 1.6);
+        }
         for (let i = 0; i < CONFETTI_N; i += 1) {
-          confettiVel[i * 3 + 1] -= 9 * dt;
+          confettiVel[i * 3 + 1] -= 8 * dt;
           confettiPos[i * 3] += confettiVel[i * 3] * dt;
           confettiPos[i * 3 + 1] += confettiVel[i * 3 + 1] * dt;
           confettiPos[i * 3 + 2] += confettiVel[i * 3 + 2] * dt;
@@ -522,8 +571,11 @@ export function createWorld(canvas) {
         for (let i = 0; i < crowdSpots.length; i += 1) {
           const spot = crowdSpots[i];
           if (cheering) {
-            dummy.position.set(spot.x, spot.y + Math.abs(Math.sin(time * 8 + spot.phase)) * 0.85, spot.z);
-            dummy.rotation.z = Math.sin(time * 8 + spot.phase) * 0.12;
+            // During a goal the stands erupt: higher jumps, faster rhythm.
+            const amp = state.phase === 'goal' ? 1.25 : 0.85;
+            const freq = state.phase === 'goal' ? 10 : 8;
+            dummy.position.set(spot.x, spot.y + Math.abs(Math.sin(time * freq + spot.phase)) * amp, spot.z);
+            dummy.rotation.z = Math.sin(time * freq + spot.phase) * 0.14;
           } else {
             dummy.position.set(spot.x, spot.y + Math.sin(time * 2 + spot.phase) * 0.09, spot.z);
             dummy.rotation.z = Math.sin(time * 2 + spot.phase) * 0.05;
@@ -543,10 +595,21 @@ export function createWorld(canvas) {
         if (!mesh) continue;
         mesh.group.position.set(p.x, 0, p.z);
         const moving = p.speed > 0.5;
-        if (moving) mesh.group.rotation.y = Math.atan2(p.faceX, p.faceZ);
+        // Turn smoothly toward the facing direction (shortest angle), never
+        // snapping — the body flows through the turn.
+        const targetRot = Math.atan2(p.faceX, p.faceZ);
+        let dRot = targetRot - mesh.group.rotation.y;
+        while (dRot > Math.PI) dRot -= Math.PI * 2;
+        while (dRot < -Math.PI) dRot += Math.PI * 2;
+        mesh.group.rotation.y += dRot * (1 - Math.exp(-12 * dt));
         const swing = moving ? Math.sin(p.runPhase) * 0.7 : 0;
         mesh.legL.rotation.x = swing;
         mesh.legR.rotation.x = -swing;
+        // Arms counter-swing the legs; raised in celebration.
+        mesh.armL.rotation.x = -swing * 0.9;
+        mesh.armR.rotation.x = swing * 0.9;
+        // Lean into the run, a little more the faster the player goes.
+        mesh.group.rotation.x = moving ? Math.min(p.speed * 0.012, 0.14) : 0;
         // Keeper dive (visual only): lean/roll sideways toward the ball and
         // lunge in that direction while p.dive counts down (0.45 s in game.js).
         mesh.group.rotation.z = 0;
@@ -558,12 +621,26 @@ export function createWorld(canvas) {
           mesh.group.position.y = 0.25 * stretch;
           mesh.legL.rotation.x = 0.9 * stretch;
           mesh.legR.rotation.x = 0.9 * stretch;
+          mesh.group.rotation.x = 0;
+        }
+        // Kick follow-through: the striking leg swings through and the body
+        // leans into the shot, then settles back.
+        if (p.kickAnim > 0) {
+          const kp = 1 - p.kickAnim / 0.28;
+          const thru = Math.sin(kp * Math.PI);
+          mesh.legR.rotation.x = -1.5 * thru;
+          mesh.armL.rotation.x = -0.7 * thru;
+          mesh.armR.rotation.x = 0.7 * thru;
+          mesh.group.rotation.x = Math.max(mesh.group.rotation.x, 0.18 * thru);
         }
         if (p.celebrate > 0) {
-          // Jump for joy.
+          // Jump for joy, arms in the air.
           mesh.group.position.y = Math.abs(Math.sin(time * 6)) * 0.5;
           mesh.legL.rotation.x = 0.5;
           mesh.legR.rotation.x = -0.5;
+          mesh.armL.rotation.x = -2.6;
+          mesh.armR.rotation.x = -2.6;
+          mesh.group.rotation.x = 0;
         } else {
           mesh.group.position.y = moving ? Math.abs(Math.sin(p.runPhase)) * 0.08 : 0;
         }
@@ -604,7 +681,9 @@ export function createWorld(canvas) {
         desiredPos = new THREE.Vector3(b.x * 0.45, 30, 40);
         desiredTarget = new THREE.Vector3(b.x * 0.5, 0, b.z * 0.35);
       }
-      const k = 1 - Math.exp(-2.5 * dt);
+      // Punch in faster on a goal so the celebration fills the frame.
+      const rate = state.phase === 'goal' ? 4.5 : 2.5;
+      const k = 1 - Math.exp(-rate * dt);
       camPos.lerp(desiredPos, k);
       camTarget.lerp(desiredTarget, k);
       camera.position.copy(camPos);

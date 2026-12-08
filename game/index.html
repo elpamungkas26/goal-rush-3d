@@ -33,18 +33,27 @@
     font-size: 14px; color: #e5e7eb; z-index: 5; white-space: nowrap; }
   #hint b { color: #fff; }
 
-  /* GOAL banner */
+  /* GOAL banner: huge, impossible to miss */
   #banner { position: fixed; top: 34%; left: 50%; transform: translate(-50%, -50%) scale(0.6);
     z-index: 6; opacity: 0; pointer-events: none; transition: opacity 0.25s, transform 0.25s;
     text-align: center; }
-  #banner.show { opacity: 1; transform: translate(-50%, -50%) scale(1); animation: banner-pop 0.45s ease-out, banner-bounce 0.55s ease-in-out 0.45s infinite alternate; }
-  @keyframes banner-pop { 0% { transform: translate(-50%, -50%) scale(0.4) rotate(-4deg); } 60% { transform: translate(-50%, -50%) scale(1.18) rotate(2deg); } 100% { transform: translate(-50%, -50%) scale(1); } }
-  @keyframes banner-bounce { from { transform: translate(-50%, -50%) scale(1); } to { transform: translate(-50%, -54%) scale(1.07); } }
-  #banner-text { font-size: 84px; font-weight: 900; letter-spacing: 4px; color: #fde047; white-space: nowrap;
-    text-shadow: 0 0 30px rgba(253, 224, 71, 0.7), 0 4px 0 #92400e, 0 8px 24px rgba(0,0,0,0.6); }
-  #banner.red #banner-text { color: #fca5a5; text-shadow: 0 0 30px rgba(220,38,38,0.8), 0 4px 0 #7f1d1d, 0 8px 24px rgba(0,0,0,0.6); }
-  #banner-sub { font-size: 22px; font-weight: 800; letter-spacing: 2px; color: #fff;
-    text-shadow: 0 2px 8px rgba(0,0,0,0.7); margin-top: 2px; }
+  #banner.show { opacity: 1; transform: translate(-50%, -50%) scale(1); animation: banner-pop 0.5s ease-out, banner-bounce 0.55s ease-in-out 0.5s infinite alternate; }
+  @keyframes banner-pop { 0% { transform: translate(-50%, -50%) scale(0.2) rotate(-6deg); } 55% { transform: translate(-50%, -50%) scale(1.28) rotate(2deg); } 100% { transform: translate(-50%, -50%) scale(1); } }
+  @keyframes banner-bounce { from { transform: translate(-50%, -50%) scale(1); } to { transform: translate(-50%, -56%) scale(1.08); } }
+  #banner-text { font-size: 128px; font-weight: 900; letter-spacing: 6px; color: #fde047; white-space: nowrap;
+    text-shadow: 0 0 40px rgba(253, 224, 71, 0.9), 0 6px 0 #92400e, 0 12px 32px rgba(0,0,0,0.7); }
+  #banner.show #banner-text { animation: banner-glow 0.7s ease-in-out infinite alternate; }
+  @keyframes banner-glow { from { text-shadow: 0 0 40px rgba(253, 224, 71, 0.9), 0 6px 0 #92400e, 0 12px 32px rgba(0,0,0,0.7); } to { text-shadow: 0 0 70px rgba(253, 224, 71, 1), 0 6px 0 #92400e, 0 12px 40px rgba(0,0,0,0.7); } }
+  #banner.red #banner-text { color: #fca5a5; text-shadow: 0 0 40px rgba(220,38,38,0.9), 0 6px 0 #7f1d1d, 0 12px 32px rgba(0,0,0,0.7); }
+  #banner.red.show #banner-text { animation: banner-glow-red 0.7s ease-in-out infinite alternate; }
+  @keyframes banner-glow-red { from { text-shadow: 0 0 40px rgba(220,38,38,0.9), 0 6px 0 #7f1d1d, 0 12px 32px rgba(0,0,0,0.7); } to { text-shadow: 0 0 70px rgba(220,38,38,1), 0 6px 0 #7f1d1d, 0 12px 40px rgba(0,0,0,0.7); } }
+  #banner-sub { font-size: 26px; font-weight: 800; letter-spacing: 2px; color: #fff;
+    text-shadow: 0 2px 8px rgba(0,0,0,0.7); margin-top: 4px; }
+
+  /* Gold flash on a goal: a quick full-screen wash that fades out. */
+  #flash { position: fixed; inset: 0; z-index: 5; pointer-events: none; opacity: 0;
+    background: radial-gradient(circle at 50% 45%, rgba(253,224,71,0.5), rgba(253,224,71,0.12) 55%, transparent 75%);
+    transition: opacity 0.55s ease-out; }
 
   /* Full-screen overlays */
   .overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
@@ -104,8 +113,8 @@
     .overlay p { font-size: 16px; }
     #final-result { font-size: 36px; }
     #final-score { font-size: 24px; }
-    #banner-text { font-size: 52px; letter-spacing: 2px; }
-    #banner-sub { font-size: 16px; }
+    #banner-text { font-size: 76px; letter-spacing: 3px; }
+    #banner-sub { font-size: 18px; }
     #scoreboard { min-width: 0; padding: 6px 14px 8px; top: 10px; }
     #scoreboard .teams { font-size: 15px; gap: 8px; }
     #scoreboard .score { font-size: 20px; padding: 0 8px; }
@@ -129,6 +138,7 @@
 </div>
 
 <div id="banner" aria-hidden="true"><div id="banner-text">GOOOL!</div><div id="banner-sub"></div></div>
+<div id="flash" aria-hidden="true"></div>
 
 <div id="hint"><b>WASD / Arrows</b> move &nbsp;•&nbsp; <b>Space</b> hold to charge, release to shoot &nbsp;•&nbsp; <b>Click</b> shoot at cursor &nbsp;•&nbsp; <b>P</b> pause &nbsp;•&nbsp; <b>R</b> restart</div>
 

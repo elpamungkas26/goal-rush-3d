@@ -50,7 +50,10 @@ function updateHUD(screen) {
   hud.banner.classList.toggle('show', !!celebrating);
   if (celebrating) {
     hud.bannerText.textContent = 'GOOOL!';
-    if (hud.bannerSub) hud.bannerSub.textContent = state.scorer === 'blue' ? '⚽ BIRU FC MENCETAK GOL!' : '⚽ MERAH UTD MENCETAK GOL!';
+    // Name the scorer: shirt number + position in Indonesian.
+    const roleName = { GK: 'KIPER', DF: 'BEK', MF: 'GELANDANG', FW: 'STRIKER' }[state.scorerRole] || '';
+    const who = state.scorerNum ? ` • #${state.scorerNum}${roleName ? ` ${roleName}` : ''}` : '';
+    if (hud.bannerSub) hud.bannerSub.textContent = state.scorer === 'blue' ? `⚽ BIRU FC MENCETAK GOL!${who}` : `⚽ MERAH UTD MENCETAK GOL!${who}`;
     hud.banner.classList.toggle('red', state.scorer === 'red');
   }
   hud.start.classList.toggle('show', screen === 'title');
@@ -108,11 +111,24 @@ function playSound(kind) {
     tone(2350, 0.5, 'square', 0.14, 0.6);
   }
 }
+// Slow-motion state: eased back to full speed after a goal.
+let timeScale = 1;
+let slowmoT = 0;
+
 function handleEvents(events) {
   if (events & EVENT_KICK) playSound('kick');
   if (events & EVENT_PASS) playSound('pass');
   if (events & EVENT_POST) playSound('post');
   if (events & EVENT_GOAL) playSound('goal');
+  if (events & EVENT_GOAL) {
+    // Brief slow-motion + gold flash so the goal lands with impact.
+    slowmoT = 0.6;
+    const f = el('flash');
+    if (f) {
+      f.style.opacity = '1';
+      setTimeout(() => { f.style.opacity = '0'; }, 70);
+    }
+  }
   if (events & EVENT_WHISTLE) playSound('whistle');
   if (events & EVENT_FULLTIME) {
     status.textContent = `Full time. Biru FC ${state.score.blue}, Merah Utd ${state.score.red}. ${state.result}`;
@@ -358,8 +374,17 @@ function runGame() {
 
   function frame(now) {
     requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    const frameDt = Math.min((now - last) / 1000, MAX_FRAME);
     last = now;
+    // Slow-motion window after a goal: sim and visuals run at ~35% speed
+    // for 0.6 s, then ease back to full speed.
+    if (slowmoT > 0) {
+      slowmoT -= frameDt;
+      timeScale = 0.35;
+    } else {
+      timeScale += (1 - timeScale) * (1 - Math.exp(-4 * frameDt));
+    }
+    accumulator += frameDt * timeScale;
     while (accumulator >= STEP && screen === 'play') {
       const events = step(state, takeStepInput(), STEP);
       handleEvents(events);
@@ -371,7 +396,7 @@ function runGame() {
     if (screen === 'title') {
       for (const p of state.players) p.runPhase += 0.02;
     }
-    world.update(state, STEP, now / 1000);
+    world.update(state, STEP * timeScale, now / 1000);
     updateHUD(screen);
   }
   requestAnimationFrame(frame);
