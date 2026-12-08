@@ -343,6 +343,70 @@ export function createWorld(canvas) {
     }
   }
 
+  // Blocky crowd on the stands: one InstancedMesh (~150 little boxes) so the
+  // polygon count stays tiny. Each fan has a base spot, a phase and a shirt
+  // colour; update() sways them gently and makes them jump when a goal goes in.
+  const crowdSpots = [];
+  {
+    let s = 1234567;
+    const rnd = () => { s = (Math.imul(s, 1664525) + 1013904223) | 0; return ((s >>> 0) / 4294967296); };
+    const shirts = [0xffffff, 0xfde047, 0x2563eb, 0xdc2626, 0x16a34a, 0xf97316, 0xec4899, 0x0ea5e9];
+    for (let t = 0; t < 3; t += 1) {
+      const topY = 2.4 + t * 2.4;
+      for (const side of [-1, 1]) {
+        for (let x = -34; x <= 34; x += 4.6) {
+          crowdSpots.push({ x: x + (rnd() - 0.5) * 1.2, y: topY + 0.5, z: side * (HALF_W + 4.2 + t * 2.4) + (rnd() - 0.5) * 0.6, phase: rnd() * 6.28, color: shirts[Math.floor(rnd() * shirts.length)] });
+        }
+        for (let z = -18; z <= 18; z += 4.6) {
+          crowdSpots.push({ x: side * (GOAL_X + 5.2 + t * 2.4) + (rnd() - 0.5) * 0.6, y: topY + 0.5, z: z + (rnd() - 0.5) * 1.2, phase: rnd() * 6.28, color: shirts[Math.floor(rnd() * shirts.length)] });
+        }
+      }
+    }
+  }
+  const crowd = new THREE.InstancedMesh(
+    new THREE.BoxGeometry(0.6, 0.95, 0.6),
+    new THREE.MeshLambertMaterial({ color: 0xffffff }),
+    crowdSpots.length,
+  );
+  {
+    const c = new THREE.Color();
+    crowdSpots.forEach((spot, i) => { c.setHex(spot.color); crowd.setColorAt(i, c); });
+    if (crowd.instanceColor) crowd.instanceColor.needsUpdate = true;
+  }
+  crowd.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  scene.add(crowd);
+
+  // Goal confetti: a Points burst in the scoring team's colours, fired from
+  // the goal mouth when the phase flips to 'goal'. Lives ~2.8 s (the
+  // celebration window), then hides until the next goal.
+  const CONFETTI_N = 140;
+  const confettiGeo = new THREE.BufferGeometry();
+  const confettiPos = new Float32Array(CONFETTI_N * 3);
+  const confettiCol = new Float32Array(CONFETTI_N * 3);
+  confettiGeo.setAttribute('position', new THREE.BufferAttribute(confettiPos, 3));
+  confettiGeo.setAttribute('color', new THREE.BufferAttribute(confettiCol, 3));
+  const confetti = new THREE.Points(confettiGeo, new THREE.PointsMaterial({
+    size: 0.55, vertexColors: true, transparent: true, opacity: 0.95, sizeAttenuation: true,
+  }));
+  confetti.visible = false;
+  confetti.frustumCulled = false;
+  scene.add(confetti);
+  const confettiVel = new Float32Array(CONFETTI_N * 3);
+  let confettiLife = 0;
+
+  // Ball trail: 8 fading ghost balls behind a fast ball so shots are readable.
+  const trailGhosts = [];
+  for (let i = 0; i < 8; i += 1) {
+    const ghost = new THREE.Mesh(
+      new THREE.SphereGeometry(BALL_R * (1 - i * 0.07), 12, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0 }),
+    );
+    ghost.visible = false;
+    scene.add(ghost);
+    trailGhosts.push(ghost);
+  }
+  const trailHistory = [];
+
   // Players and ball.
   const playerMeshes = [];
   const ball = new THREE.Mesh(
@@ -394,6 +458,85 @@ export function createWorld(canvas) {
         ballSpinAxis.set(b.vz, 0, -b.vx).normalize();
         ball.rotateOnWorldAxis(ballSpinAxis, (speed * dt) / BALL_R);
       }
+
+      // --- Ball trail: keep the last positions; ghosts fade with age and
+      // only show while the ball is actually moving fast (shots/passes).
+      trailHistory.unshift([b.x, b.y, b.z]);
+      if (trailHistory.length > trailGhosts.length) trailHistory.pop();
+      const showTrail = speed > 12;
+      trailGhosts.forEach((ghost, i) => {
+        const spot = trailHistory[i + 1];
+        if (showTrail && spot) {
+          ghost.visible = true;
+          ghost.position.set(spot[0], spot[1], spot[2]);
+          ghost.material.opacity = 0.34 * (1 - i / trailGhosts.length);
+        } else {
+          ghost.visible = false;
+        }
+      });
+
+      // --- Confetti: fire once when the phase flips into 'goal', in the
+      // scoring team's colours, from above the goal mouth.
+      if (state.phase === 'goal' && this._lastPhase !== 'goal') {
+        const palette = state.scorer === 'red'
+          ? [[0.86, 0.15, 0.15], [1, 1, 1], [0.99, 0.88, 0.28]]
+          : [[0.15, 0.39, 0.92], [1, 1, 1], [0.99, 0.88, 0.28]];
+        const gx = state.scorer === 'blue' ? GOAL_X : -GOAL_X;
+        const col = new THREE.Color();
+        for (let i = 0; i < CONFETTI_N; i += 1) {
+          confettiPos[i * 3] = gx + (Math.random() - 0.5) * 4;
+          confettiPos[i * 3 + 1] = 3 + Math.random() * 4;
+          confettiPos[i * 3 + 2] = (Math.random() - 0.5) * 9;
+          confettiVel[i * 3] = (Math.random() - 0.5) * 9;
+          confettiVel[i * 3 + 1] = 2 + Math.random() * 6;
+          confettiVel[i * 3 + 2] = (Math.random() - 0.5) * 9;
+          col.setRGB(...palette[i % palette.length]);
+          confettiCol[i * 3] = col.r;
+          confettiCol[i * 3 + 1] = col.g;
+          confettiCol[i * 3 + 2] = col.b;
+        }
+        confettiGeo.attributes.position.needsUpdate = true;
+        confettiGeo.attributes.color.needsUpdate = true;
+        confetti.visible = true;
+        confettiLife = 2.8;
+      }
+      this._lastPhase = state.phase;
+      if (confetti.visible) {
+        confettiLife -= dt;
+        for (let i = 0; i < CONFETTI_N; i += 1) {
+          confettiVel[i * 3 + 1] -= 9 * dt;
+          confettiPos[i * 3] += confettiVel[i * 3] * dt;
+          confettiPos[i * 3 + 1] += confettiVel[i * 3 + 1] * dt;
+          confettiPos[i * 3 + 2] += confettiVel[i * 3 + 2] * dt;
+          if (confettiPos[i * 3 + 1] < 0.1) { confettiPos[i * 3 + 1] = 0.1; confettiVel[i * 3 + 1] *= -0.3; }
+        }
+        confettiGeo.attributes.position.needsUpdate = true;
+        confetti.material.opacity = Math.max(0, Math.min(0.95, confettiLife / 1.2));
+        if (confettiLife <= 0) confetti.visible = false;
+      }
+
+      // --- Crowd: gentle sway idle, big jumping cheer while state.crowd > 0.
+      {
+        const cheering = (state.crowd > 0 || state.phase === 'goal');
+        const dummy = this._crowdDummy || (this._crowdDummy = new THREE.Object3D());
+        for (let i = 0; i < crowdSpots.length; i += 1) {
+          const spot = crowdSpots[i];
+          if (cheering) {
+            dummy.position.set(spot.x, spot.y + Math.abs(Math.sin(time * 8 + spot.phase)) * 0.85, spot.z);
+            dummy.rotation.z = Math.sin(time * 8 + spot.phase) * 0.12;
+          } else {
+            dummy.position.set(spot.x, spot.y + Math.sin(time * 2 + spot.phase) * 0.09, spot.z);
+            dummy.rotation.z = Math.sin(time * 2 + spot.phase) * 0.05;
+            // Occasional wave: a slow ripple travelling along the stands.
+            dummy.position.y += Math.max(0, Math.sin(time * 1.2 + spot.x * 0.25)) * 0.18;
+          }
+          dummy.rotation.y = 0;
+          dummy.scale.set(1, 1, 1);
+          dummy.updateMatrix();
+          crowd.setMatrixAt(i, dummy.matrix);
+        }
+        crowd.instanceMatrix.needsUpdate = true;
+      }
       for (let i = 0; i < state.players.length; i += 1) {
         const p = state.players[i];
         const mesh = playerMeshes[i];
@@ -404,6 +547,18 @@ export function createWorld(canvas) {
         const swing = moving ? Math.sin(p.runPhase) * 0.7 : 0;
         mesh.legL.rotation.x = swing;
         mesh.legR.rotation.x = -swing;
+        // Keeper dive (visual only): lean/roll sideways toward the ball and
+        // lunge in that direction while p.dive counts down (0.45 s in game.js).
+        mesh.group.rotation.z = 0;
+        if (p.role === 'GK' && p.dive > 0) {
+          const prog = 1 - p.dive / 0.45; // 0 at launch -> 1 at full stretch
+          const stretch = Math.sin(Math.min(prog * 1.4, 1) * (Math.PI / 2));
+          mesh.group.rotation.z = (p.diveDir || 1) * stretch * 1.15;
+          mesh.group.position.z += (p.diveDir || 1) * stretch * 0.9;
+          mesh.group.position.y = 0.25 * stretch;
+          mesh.legL.rotation.x = 0.9 * stretch;
+          mesh.legR.rotation.x = 0.9 * stretch;
+        }
         if (p.celebrate > 0) {
           // Jump for joy.
           mesh.group.position.y = Math.abs(Math.sin(time * 6)) * 0.5;

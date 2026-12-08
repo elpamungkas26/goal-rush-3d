@@ -30,7 +30,7 @@ world.buildPlayers(state.players);
 const el = (id) => document.getElementById(id);
 const hud = {
   scoreBlue: el('score-blue'), scoreRed: el('score-red'), clock: el('clock'),
-  banner: el('banner'), bannerText: el('banner-text'),
+  banner: el('banner'), bannerText: el('banner-text'), bannerSub: el('banner-sub'),
   start: el('overlay-start'), end: el('overlay-end'), pause: el('overlay-pause'),
   finalResult: el('final-result'), finalScore: el('final-score'),
   chargeWrap: el('charge-wrap'), chargeFill: el('charge-fill'),
@@ -49,7 +49,8 @@ function updateHUD(screen) {
   const celebrating = state.phase === 'goal' && state.scorer;
   hud.banner.classList.toggle('show', !!celebrating);
   if (celebrating) {
-    hud.bannerText.textContent = state.scorer === 'blue' ? 'GOAL! BIRU FC!' : 'GOAL! MERAH UTD!';
+    hud.bannerText.textContent = 'GOOOL!';
+    if (hud.bannerSub) hud.bannerSub.textContent = state.scorer === 'blue' ? '⚽ BIRU FC MENCETAK GOL!' : '⚽ MERAH UTD MENCETAK GOL!';
     hud.banner.classList.toggle('red', state.scorer === 'red');
   }
   hud.start.classList.toggle('show', screen === 'title');

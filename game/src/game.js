@@ -65,6 +65,7 @@ export function createGame(seed) {
     charge: 0, // 0..1 while Space is held near the ball
     celebrate: 0,
     scorer: null,
+    crowd: 0, // seconds of crowd cheering left (drives the stands in world.js)
     kickoffTeam: 'blue',
     kickCooldown: 0,
     result: '',
@@ -77,6 +78,7 @@ export function createGame(seed) {
         x: spot.x, z: spot.z, vx: 0, vz: 0,
         faceX: team === 'blue' ? 1 : -1, faceZ: 0,
         runPhase: rng() * 6.28, speed: 0, celebrate: 0,
+        dive: 0, diveDir: 0, // keeper dive animation state (visual only)
       });
     }
   }
@@ -93,6 +95,8 @@ export function resetPositions(state, kickoffTeam) {
     p.faceX = p.team === 'blue' ? 1 : -1;
     p.faceZ = 0;
     p.celebrate = 0;
+    p.dive = 0;
+    p.diveDir = 0;
   }
   // Kickoff taker stands on the ball, so the kicking team starts in possession.
   const taker = state.players.find((p) => p.team === kickoffTeam && p.role === 'FW');
@@ -115,6 +119,7 @@ export function startMatch(state) {
   state.clock = MATCH_SECONDS;
   state.scorer = null;
   state.result = '';
+  state.crowd = 0;
   resetPositions(state, 'blue');
   state.phase = 'play';
 }
@@ -131,6 +136,7 @@ function doGoal(state, team) {
   state.scorer = team;
   state.phase = 'goal';
   state.celebrate = 2.8;
+  state.crowd = 2.8; // stands erupt for the whole celebration window
   state.charge = 0;
   for (const p of state.players) p.celebrate = p.team === team ? 2.8 : 0;
 }
@@ -180,6 +186,14 @@ function goalkeeperAI(state, p, dt) {
   const ballDist = dist(p.x, p.z, b.x, b.z);
   const ballSpeed = Math.hypot(b.vx, b.vz);
   const closing = (p.team === 'blue' ? b.vx < -3 : b.vx > 3) && Math.abs(b.x - ownGoalX) < 14;
+  // Dive cue (visual only — the save itself is unchanged): a fast ball heading
+  // for the goal inside ~12 units commits the keeper to a dive toward the
+  // ball's z. Refreshed while the threat lasts, decays in step().
+  if (closing && ballSpeed > 8 && ballDist < 13 && p.dive <= 0) {
+    p.dive = 0.45;
+    p.diveDir = b.z >= p.z ? 1 : -1;
+    if (Math.abs(b.vz) > 4) p.diveDir = b.vz > 0 ? 1 : -1;
+  }
   // The player's keeper is a touch quicker — a small, fair edge for the human.
   const trackSpeed = p.team === 'blue' ? PLAYER_SPEED * 0.72 : PLAYER_SPEED * 0.55;
   const chargeSpeed = p.team === 'blue' ? PLAYER_SPEED * 0.9 : PLAYER_SPEED * 0.7;
@@ -237,8 +251,21 @@ function fieldPlayerAI(state, p, dt, chaser) {
   }
   // Support: hold a formation spot pulled toward the ball.
   const pull = 0.3;
-  const tx = p.homeX + (b.x - p.homeX) * pull;
-  const tz = p.homeZ + (b.z - p.homeZ) * pull * 1.4;
+  let tx = p.homeX + (b.x - p.homeX) * pull;
+  let tz = p.homeZ + (b.z - p.homeZ) * pull * 1.4;
+  if (p.team === 'red' && b.x < 5) {
+    // Red attackers spread wide when attacking (ball in/near blue's half),
+    // stretching the defence instead of bunching centrally.
+    tz = clamp(p.homeZ * 1.45 + (b.z - p.homeZ) * pull, -18, 18);
+    tx = clamp(tx - 2, -28, 28);
+  } else if (p.team === 'blue' && p.role !== 'DF' && b.x > -5) {
+    // Uncontrolled blue outfielders make a supporting run into open space:
+    // push upfield into their own lane (opposite side from the ball carrier's
+    // lane when possible) instead of collapsing onto the ball.
+    const lane = p.homeZ >= 0 ? 1 : -1;
+    tx = clamp(b.x + 5 + (p.role === 'FW' ? 3 : 0), -24, 24);
+    tz = clamp(lane * 11 + b.z * 0.2, -18, 18);
+  }
   moveToward(p, clamp(tx, -28, 28), clamp(tz, -18, 18), dt, PLAYER_SPEED * 0.75);
 }
 
@@ -317,7 +344,11 @@ export function step(state, input, dt) {
   let events = EVENT_NONE;
   if (state.phase === 'goal') {
     state.celebrate -= dt;
-    for (const p of state.players) if (p.celebrate > 0) p.celebrate -= dt;
+    if (state.crowd > 0) state.crowd -= dt;
+    for (const p of state.players) {
+      if (p.celebrate > 0) p.celebrate -= dt;
+      if (p.dive > 0) p.dive -= dt;
+    }
     events |= stepBall(state, dt);
     if (state.celebrate <= 0) {
       if (state.score.blue >= WIN_GOALS || state.score.red >= WIN_GOALS || state.clock <= 0) {
@@ -333,6 +364,8 @@ export function step(state, input, dt) {
   if (state.phase !== 'play') return events;
 
   state.clock -= dt;
+  if (state.crowd > 0) state.crowd -= dt;
+  for (const p of state.players) if (p.dive > 0) p.dive -= dt;
   if (state.clock <= 0) {
     state.clock = 0;
     endMatch(state);
