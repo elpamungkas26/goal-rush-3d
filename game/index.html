@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Goal Rush 3D — Mini Soccer</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d3b1e;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #fff; }
+  #game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+  /* Scoreboard: top centre pill */
+  #scoreboard { position: fixed; top: 14px; left: 50%; transform: translateX(-50%);
+    background: rgba(10, 20, 14, 0.82); border: 1px solid rgba(255,255,255,0.25);
+    border-radius: 14px; padding: 8px 22px 10px; text-align: center; z-index: 5;
+    box-shadow: 0 4px 18px rgba(0,0,0,0.4); min-width: 340px; }
+  #scoreboard .teams { display: flex; align-items: center; justify-content: center; gap: 14px;
+    font-weight: 800; font-size: 20px; letter-spacing: 0.5px; }
+  #scoreboard .team-blue { color: #7db4ff; }
+  #scoreboard .team-red { color: #ff8a8a; }
+  #scoreboard .score { font-size: 28px; font-weight: 900; background: #fff; color: #111;
+    border-radius: 8px; padding: 0 12px; line-height: 1.25; }
+  #clock { font-size: 15px; font-weight: 700; color: #fde68a; margin-top: 2px; letter-spacing: 1px; }
+  #charge-wrap { height: 6px; background: rgba(255,255,255,0.2); border-radius: 3px;
+    margin-top: 6px; overflow: hidden; opacity: 0; transition: opacity 0.15s; }
+  #charge-wrap.show { opacity: 1; }
+  #charge-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #fde047, #f97316); }
+
+  /* Hint bar */
+  #hint { position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+    background: rgba(10, 20, 14, 0.75); border-radius: 999px; padding: 8px 20px;
+    font-size: 14px; color: #e5e7eb; z-index: 5; white-space: nowrap; }
+  #hint b { color: #fff; }
+
+  /* GOAL banner */
+  #banner { position: fixed; top: 34%; left: 50%; transform: translate(-50%, -50%) scale(0.6);
+    z-index: 6; opacity: 0; pointer-events: none; transition: opacity 0.25s, transform 0.25s; }
+  #banner.show { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  #banner-text { font-size: 64px; font-weight: 900; letter-spacing: 4px; color: #fde047; white-space: nowrap;
+    text-shadow: 0 0 30px rgba(253, 224, 71, 0.7), 0 4px 0 #92400e, 0 8px 24px rgba(0,0,0,0.6); }
+  #banner.red #banner-text { color: #fca5a5; text-shadow: 0 0 30px rgba(220,38,38,0.8), 0 4px 0 #7f1d1d, 0 8px 24px rgba(0,0,0,0.6); }
+
+  /* Full-screen overlays */
+  .overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    flex-direction: column; text-align: center; z-index: 10;
+    background: rgba(6, 24, 13, 0.72); backdrop-filter: blur(2px); }
+  /* Start screen stays light so the 3D stadium shows behind the title. */
+  #overlay-start { background: rgba(6, 24, 13, 0.45); backdrop-filter: none; }
+  .overlay.show { display: flex; }
+  .overlay h1 { font-size: 72px; margin: 0; letter-spacing: 2px; font-weight: 900;
+    text-shadow: 0 4px 0 rgba(0,0,0,0.35), 0 10px 30px rgba(0,0,0,0.5); }
+  #overlay-start h1 { font-size: 96px; letter-spacing: 4px; font-family: "Arial Black", system-ui, sans-serif; }
+  .overlay h1 .g { color: #fde047; }
+  .overlay p { font-size: 19px; color: #d1fae5; margin: 14px 0 6px; max-width: 560px; line-height: 1.5; }
+  .overlay .rules { font-size: 15px; color: #a7f3d0; }
+  .overlay .rules b { color: #fff; }
+  .overlay button { margin-top: 26px; font-size: 20px; font-weight: 800; cursor: pointer;
+    background: #fde047; color: #1a2e05; border: none; border-radius: 999px; padding: 14px 38px;
+    box-shadow: 0 6px 0 #a16207, 0 10px 24px rgba(0,0,0,0.4); }
+  .overlay button:active { transform: translateY(4px); box-shadow: 0 2px 0 #a16207; }
+  #final-result { font-size: 56px; color: #fde047; }
+  #final-score { font-size: 34px; font-weight: 800; }
+  .badge-row { display: flex; gap: 10px; margin-top: 18px; }
+  .badge-row span { background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.25);
+    border-radius: 999px; padding: 6px 14px; font-size: 14px; font-weight: 700; }
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Goal Rush 3D: a mini 3D soccer game. Move with WASD or arrow keys, hold Space to charge a shot, click to shoot toward the cursor."></canvas>
+<p id="status" role="status" aria-live="polite"></p>
+
+<div id="scoreboard" aria-hidden="true">
+  <div class="teams">
+    <span class="team-blue">BIRU FC</span>
+    <span class="score"><span id="score-blue">0</span> – <span id="score-red">0</span></span>
+    <span class="team-red">MERAH UTD</span>
+  </div>
+  <div id="clock">02:00</div>
+  <div id="charge-wrap"><div id="charge-fill"></div></div>
+</div>
+
+<div id="banner" aria-hidden="true"><div id="banner-text">GOAL!</div></div>
+
+<div id="hint"><b>WASD / Arrows</b> move &nbsp;•&nbsp; <b>Space</b> hold to charge, release to shoot &nbsp;•&nbsp; <b>Click</b> shoot at cursor &nbsp;•&nbsp; <b>P</b> pause &nbsp;•&nbsp; <b>R</b> restart</div>
+
+<div class="overlay show" id="overlay-start">
+  <h1><span class="g">GOAL</span> RUSH 3D</h1>
+  <p>Mini soccer, full 3D. You are <b style="color:#7db4ff">BIRU FC</b> (blue) against the <b style="color:#ff8a8a">MERAH UTD</b> AI (red).<br>Two minutes on the clock — first to 3 goals wins.</p>
+  <p class="rules"><b>WASD / Arrows</b> move the nearest blue player &nbsp;•&nbsp; <b>Space</b> tap to pass, hold &amp; release to shoot<br><b>Click</b> shoot toward the cursor &nbsp;•&nbsp; <b>P</b> pause &nbsp;•&nbsp; <b>R</b> restart</p>
+  <button id="btn-start" type="button">⚽ KICK OFF</button>
+  <div class="badge-row"><span>5 v 5</span><span>2:00 match</span><span>First to 3</span></div>
+</div>
+
+<div class="overlay" id="overlay-pause">
+  <h1>PAUSED</h1>
+  <p>Press <b>P</b> to resume, or <b>R</b> to restart the match.</p>
+</div>
+
+<div class="overlay" id="overlay-end">
+  <h1>FULL TIME</h1>
+  <p id="final-result">BIRU FC WIN!</p>
+  <p id="final-score">BIRU FC 0 — 0 MERAH UTD</p>
+  <button id="btn-restart" type="button">↻ PLAY AGAIN</button>
+</div>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
