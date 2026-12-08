@@ -64,6 +64,48 @@
   .badge-row { display: flex; gap: 10px; margin-top: 18px; }
   .badge-row span { background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.25);
     border-radius: 999px; padding: 6px 14px; font-size: 14px; font-weight: 700; }
+
+  /* Touch gamepad: hidden on desktop, shown on touch / coarse-pointer devices
+     (body.touch, set by main.js) or with ?touch=1. Bottom corners only, so the
+     scoreboard and clock up top stay clear. Above the overlays so the pad is
+     visible on the title screen too; it only acts while playing. */
+  #touch-controls { display: none; position: fixed; inset: 0; z-index: 11; pointer-events: none; }
+  body.touch #touch-controls { display: block; }
+  @media (pointer: coarse) {
+    #touch-controls { display: block; }
+    #hint { display: none; }
+  }
+  body.touch #hint { display: none; }
+  #touch-controls, #touch-controls * { touch-action: none; user-select: none; -webkit-user-select: none; }
+  #joy { position: absolute; left: 18px; bottom: 18px; width: 124px; height: 124px; border-radius: 50%;
+    background: rgba(10, 20, 14, 0.45); border: 2px solid rgba(255,255,255,0.35); pointer-events: auto; }
+  #joy-knob { position: absolute; left: 50%; top: 50%; width: 56px; height: 56px; margin: -28px 0 0 -28px;
+    border-radius: 50%; background: rgba(255,255,255,0.85); box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
+  #pad { position: absolute; right: 18px; bottom: 18px; width: 172px; height: 172px; }
+  .pad-btn { position: absolute; width: 56px; height: 56px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.4); background: rgba(10, 20, 14, 0.55); color: #fff;
+    font-size: 26px; font-weight: 800; line-height: 1; pointer-events: auto;
+    display: flex; align-items: center; justify-content: center; padding: 0; cursor: pointer; }
+  .pad-btn:active { background: rgba(255,255,255,0.35); transform: scale(0.94); }
+  .pad-btn.top { left: 58px; top: 0; color: #7ddf8e; }
+  .pad-btn.right { right: 0; top: 58px; color: #ff8a8a; }
+  .pad-btn.bottom { left: 58px; bottom: 0; color: #7db4ff; }
+  .pad-btn.left { left: 0; top: 58px; color: #f0a6e8; }
+
+  /* Small screens: keep the title, scoreboard and buttons inside the viewport. */
+  @media (max-width: 600px) {
+    #overlay-start h1 { font-size: 52px; letter-spacing: 2px; }
+    .overlay h1 { font-size: 44px; }
+    .overlay p { font-size: 16px; }
+    #final-result { font-size: 36px; }
+    #final-score { font-size: 24px; }
+    #banner-text { font-size: 40px; letter-spacing: 2px; }
+    #scoreboard { min-width: 0; padding: 6px 14px 8px; top: 10px; }
+    #scoreboard .teams { font-size: 15px; gap: 8px; }
+    #scoreboard .score { font-size: 20px; padding: 0 8px; }
+    #clock { font-size: 13px; }
+    .overlay button { font-size: 18px; padding: 12px 30px; }
+  }
 </style>
 </head>
 <body>
@@ -102,6 +144,16 @@
   <p id="final-result">BIRU FC WIN!</p>
   <p id="final-score">BIRU FC 0 — 0 MERAH UTD</p>
   <button id="btn-restart" type="button">↻ PLAY AGAIN</button>
+</div>
+
+<div id="touch-controls" aria-hidden="true">
+  <div id="joy" aria-label="Joystick: move"><div id="joy-knob"></div></div>
+  <div id="pad">
+    <button id="btn-through" class="pad-btn top" type="button" aria-label="Through ball">∆</button>
+    <button id="btn-sprint" class="pad-btn right" type="button" aria-label="Sprint">O</button>
+    <button id="btn-shoot" class="pad-btn bottom" type="button" aria-label="Shoot">X</button>
+    <button id="btn-pass" class="pad-btn left" type="button" aria-label="Pass">□</button>
+  </div>
 </div>
 
 <script type="module" src="./src/main.js"></script>

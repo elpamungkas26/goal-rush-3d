@@ -308,9 +308,11 @@ function stepBall(state, dt) {
   return EVENT_NONE;
 }
 
-// input: { mx, mz, charging, shootPower (0 = none), pass (bool), click {x,z} | null }
+// input: { mx, mz, charging, shootPower (0 = none), pass (bool), click {x,z} | null,
+//   sprint (bool) }
 // shootPower is set on Space release (0.15..1); pass on a quick Space tap;
-// click is a one-frame mouse shot toward the ground point.
+// click is a one-frame mouse shot toward the ground point. sprint (touch O
+// button) multiplies the controlled player's speed while held.
 export function step(state, input, dt) {
   let events = EVENT_NONE;
   if (state.phase === 'goal') {
@@ -357,9 +359,10 @@ export function step(state, input, dt) {
   const mx = input.mx / mLen;
   const mz = input.mz / mLen;
   const moving = Math.hypot(input.mx, input.mz) > 0.05;
+  const speed = input.sprint ? PLAYER_SPEED * 1.45 : PLAYER_SPEED;
   if (moving) {
-    controlled.vx += (mx * PLAYER_SPEED - controlled.vx) * (1 - Math.exp(-10 * dt));
-    controlled.vz += (mz * PLAYER_SPEED - controlled.vz) * (1 - Math.exp(-10 * dt));
+    controlled.vx += (mx * speed - controlled.vx) * (1 - Math.exp(-10 * dt));
+    controlled.vz += (mz * speed - controlled.vz) * (1 - Math.exp(-10 * dt));
     controlled.x += controlled.vx * dt;
     controlled.z += controlled.vz * dt;
     controlled.x = clamp(controlled.x, -29.4, 29.4);

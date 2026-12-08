@@ -14,6 +14,12 @@ const shot = params.get('shot');
 const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
 const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
 
+// Touch controls: shown on touch / coarse-pointer devices (or with ?touch=1,
+// which forces them on for testing). Hidden on desktop.
+const isTouch = params.get('touch') === '1'
+  || 'ontouchstart' in window || navigator.maxTouchPoints > 0;
+if (isTouch) document.body.classList.add('touch');
+
 const canvas = document.getElementById('game');
 const status = document.getElementById('status');
 const state = createGame(seed);
@@ -122,6 +128,13 @@ let pendingPass = false;
 let pendingClick = null;
 let screen = 'title';
 
+// Touch gamepad state (see index.html #touch-controls).
+let joyMX = 0;
+let joyMZ = 0;
+let sprintHeld = false;
+let touchCharging = false;
+let touchChargeStart = 0;
+
 function moveInput() {
   let mx = 0;
   let mz = 0;
@@ -129,6 +142,8 @@ function moveInput() {
   if (keys.has('arrowright') || keys.has('d')) mx += 1;
   if (keys.has('arrowup') || keys.has('w')) mz -= 1;
   if (keys.has('arrowdown') || keys.has('s')) mz += 1;
+  // Virtual joystick overrides the keys while it is pushed.
+  if (Math.hypot(joyMX, joyMZ) > 0.12) { mx = joyMX; mz = joyMZ; }
   // Camera looks from +z toward -z, so "up" on screen is -z and "right" is +x.
   return { mx, mz };
 }
@@ -137,8 +152,9 @@ function takeStepInput() {
   const { mx, mz } = moveInput();
   const input = {
     mx, mz,
-    charging: keys.has(' '),
+    charging: keys.has(' ') || touchCharging,
     shootPower: pendingShoot, pass: pendingPass, click: pendingClick,
+    sprint: sprintHeld,
   };
   pendingShoot = 0;
   pendingPass = false;
@@ -181,6 +197,95 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 el('btn-start').addEventListener('click', () => { audio(); startGame(); });
 el('btn-restart').addEventListener('click', () => { audio(); startGame(); });
+
+// ---- Touch gamepad (joystick + ∆ O X □) ----
+// Buttons reuse the same pending* inputs as the keyboard/mouse, so the engine
+// sees identical actions: X charges and releases a shot, □ passes, ∆ kicks a
+// through ball ahead of the controlled player, O holds sprint.
+function bindHold(id, down, up) {
+  const b = el(id);
+  if (!b) return;
+  b.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    audio();
+    try { b.setPointerCapture(e.pointerId); } catch { /* already released */ }
+    down();
+  });
+  const end = () => { if (up) up(); };
+  b.addEventListener('pointerup', end);
+  b.addEventListener('pointercancel', end);
+}
+bindHold('btn-shoot', () => {
+  touchCharging = true;
+  touchChargeStart = performance.now();
+}, () => {
+  if (!touchCharging) return;
+  const held = (performance.now() - touchChargeStart) / 1000;
+  touchCharging = false;
+  // Even a tap shoots (min power 0.3); holding charges up to full power.
+  if (screen === 'play') pendingShoot = Math.min(1, Math.max(0.3, held / 0.8));
+});
+bindHold('btn-pass', () => { if (screen === 'play') pendingPass = true; });
+bindHold('btn-through', () => {
+  if (screen !== 'play') return;
+  const blues = state.players.filter((p) => p.team === 'blue');
+  const c = blues[state.controlled];
+  if (!c) return;
+  // Through ball: kick toward a point 12 units ahead of the controlled player.
+  pendingClick = { x: c.x + c.faceX * 12, z: c.z + c.faceZ * 12 };
+});
+bindHold('btn-sprint', () => { sprintHeld = true; }, () => { sprintHeld = false; });
+
+// Virtual joystick: drag the knob; the offset from centre is the move vector.
+const joy = el('joy');
+const joyKnob = el('joy-knob');
+if (joy && joyKnob) {
+  const JOY_R = 44;
+  let joyPointer = null;
+  let joyCX = 0;
+  let joyCY = 0;
+  const joyMove = (e) => {
+    const dx = e.clientX - joyCX;
+    const dy = e.clientY - joyCY;
+    const d = Math.hypot(dx, dy) || 1;
+    const cl = Math.min(d, JOY_R);
+    const nx = (dx / d) * cl;
+    const ny = (dy / d) * cl;
+    joyKnob.style.transform = `translate(${nx}px, ${ny}px)`;
+    joyMX = nx / JOY_R;
+    joyMZ = ny / JOY_R;
+  };
+  joy.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    audio();
+    joyPointer = e.pointerId;
+    try { joy.setPointerCapture(e.pointerId); } catch { /* already released */ }
+    const r = joy.getBoundingClientRect();
+    joyCX = r.left + r.width / 2;
+    joyCY = r.top + r.height / 2;
+    joyMove(e);
+  });
+  joy.addEventListener('pointermove', (e) => {
+    if (e.pointerId === joyPointer) { e.preventDefault(); joyMove(e); }
+  });
+  const joyEnd = (e) => {
+    if (e.pointerId !== joyPointer) return;
+    joyPointer = null;
+    joyMX = 0;
+    joyMZ = 0;
+    joyKnob.style.transform = 'translate(0px, 0px)';
+  };
+  joy.addEventListener('pointerup', joyEnd);
+  joy.addEventListener('pointercancel', joyEnd);
+}
+
+// On touch devices the start screen explains the gamepad instead of the keys.
+if (isTouch) {
+  const rules = document.querySelector('#overlay-start .rules');
+  if (rules) {
+    rules.innerHTML = '<b>Joystick kiri</b> bergerak &nbsp;•&nbsp; <b>X</b> tendang &nbsp;•&nbsp; <b>□</b> umpan &nbsp;•&nbsp; <b>∆</b> terobosan &nbsp;•&nbsp; <b>O</b> sprint';
+  }
+}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden && screen === 'play') screen = 'paused';
 });
