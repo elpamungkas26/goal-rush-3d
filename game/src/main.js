@@ -115,6 +115,24 @@ function playSound(kind) {
 let timeScale = 1;
 let slowmoT = 0;
 
+// Gold flash timing: the old 70 ms hold never let the wash reach full
+// strength — the CSS fade-in (0.55 s) was still ramping when the timeout
+// pulled opacity back to 0, so the flash peaked at ~1/3 strength and was
+// invisible on screenshots (a real defect, verified in code). Now it snaps
+// to full opacity instantly (transition off), holds 250 ms, then fades out
+// over 450 ms: ~700 ms of clearly visible gold. Visual-only.
+const FLASH_HOLD_MS = 250;
+const FLASH_FADE_MS = 450;
+function triggerFlash() {
+  const f = el('flash');
+  if (!f) return;
+  f.style.transition = 'none';
+  f.style.opacity = '1';
+  void f.offsetWidth; // commit the instant jump before re-enabling the fade
+  f.style.transition = `opacity ${FLASH_FADE_MS}ms ease-out`;
+  setTimeout(() => { f.style.opacity = '0'; }, FLASH_HOLD_MS);
+}
+
 function handleEvents(events) {
   if (events & EVENT_KICK) playSound('kick');
   if (events & EVENT_PASS) playSound('pass');
@@ -123,11 +141,7 @@ function handleEvents(events) {
   if (events & EVENT_GOAL) {
     // Brief slow-motion + gold flash so the goal lands with impact.
     slowmoT = 0.6;
-    const f = el('flash');
-    if (f) {
-      f.style.opacity = '1';
-      setTimeout(() => { f.style.opacity = '0'; }, 70);
-    }
+    triggerFlash();
   }
   if (events & EVENT_WHISTLE) playSound('whistle');
   if (events & EVENT_FULLTIME) {

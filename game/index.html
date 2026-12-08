@@ -37,8 +37,8 @@
   #banner { position: fixed; top: 34%; left: 50%; transform: translate(-50%, -50%) scale(0.6);
     z-index: 6; opacity: 0; pointer-events: none; transition: opacity 0.25s, transform 0.25s;
     text-align: center; }
-  #banner.show { opacity: 1; transform: translate(-50%, -50%) scale(1); animation: banner-pop 0.5s ease-out, banner-bounce 0.55s ease-in-out 0.5s infinite alternate; }
-  @keyframes banner-pop { 0% { transform: translate(-50%, -50%) scale(0.2) rotate(-6deg); } 55% { transform: translate(-50%, -50%) scale(1.28) rotate(2deg); } 100% { transform: translate(-50%, -50%) scale(1); } }
+  #banner.show { opacity: 1; transform: translate(-50%, -50%) scale(1); animation: banner-pop 0.4s ease-out, banner-bounce 0.55s ease-in-out 0.4s infinite alternate; }
+  @keyframes banner-pop { 0% { transform: translate(-50%, -50%) scale(0.5) rotate(-6deg); } 55% { transform: translate(-50%, -50%) scale(1.28) rotate(2deg); } 100% { transform: translate(-50%, -50%) scale(1); } }
   @keyframes banner-bounce { from { transform: translate(-50%, -50%) scale(1); } to { transform: translate(-50%, -56%) scale(1.08); } }
   #banner-text { font-size: 128px; font-weight: 900; letter-spacing: 6px; color: #fde047; white-space: nowrap;
     text-shadow: 0 0 40px rgba(253, 224, 71, 0.9), 0 6px 0 #92400e, 0 12px 32px rgba(0,0,0,0.7); }
@@ -50,10 +50,11 @@
   #banner-sub { font-size: 26px; font-weight: 800; letter-spacing: 2px; color: #fff;
     text-shadow: 0 2px 8px rgba(0,0,0,0.7); margin-top: 4px; }
 
-  /* Gold flash on a goal: a quick full-screen wash that fades out. */
+  /* Gold flash on a goal: snaps to full strength instantly, holds, then
+     fades out (see triggerFlash in main.js: 250 ms hold, 450 ms fade). */
   #flash { position: fixed; inset: 0; z-index: 5; pointer-events: none; opacity: 0;
-    background: radial-gradient(circle at 50% 45%, rgba(253,224,71,0.5), rgba(253,224,71,0.12) 55%, transparent 75%);
-    transition: opacity 0.55s ease-out; }
+    background: radial-gradient(circle at 50% 45%, rgba(253,224,71,0.62), rgba(253,224,71,0.18) 55%, transparent 75%);
+    transition: opacity 0.45s ease-out; }
 
   /* Full-screen overlays */
   .overlay { position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
