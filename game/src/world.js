@@ -497,18 +497,30 @@ export function createWorld(canvas) {
       // Visual dribble lag: only while a player has the ball at their feet
       // (slow ball, carrier within reach) does the rendered ball trail the
       // game ball; otherwise it snaps so shots and loose balls stay true.
+      // Right after a receive the ball glides into the boot instead of
+      // snapping to the anchor (visual only — game state keeps the exact
+      // anchor, so goal parity is untouched).
       let dribbling = speed < 12;
+      let receiving = false;
       if (dribbling) {
         let near = false;
+        let nearestD = Infinity;
+        let nearestP = null;
         for (const p of state.players) {
           const dx = p.x - b.x;
           const dz = p.z - b.z;
-          if (dx * dx + dz * dz < 1.35 * 1.35) { near = true; break; }
+          const d2 = dx * dx + dz * dz;
+          if (d2 < nearestD) { nearestD = d2; nearestP = p; }
+        }
+        if (nearestP && nearestD < 1.35 * 1.35) {
+          near = true;
+          receiving = nearestP.receiveAnim > 0.05;
         }
         dribbling = near;
       }
       if (dribbling) {
-        const k = 1 - Math.exp(-25 * dt);
+        const rate = receiving ? 9 : 25;
+        const k = 1 - Math.exp(-rate * dt);
         ballVisual.x += (b.x - ballVisual.x) * k;
         ballVisual.y += (b.y - ballVisual.y) * k;
         ballVisual.z += (b.z - ballVisual.z) * k;
@@ -589,6 +601,8 @@ export function createWorld(canvas) {
         }
         crowd.instanceMatrix.needsUpdate = true;
       }
+      // The controlled blue player (for the shot wind-up pose below).
+      const ctrlBlue = state.players.filter((q) => q.team === 'blue')[state.controlled];
       for (let i = 0; i < state.players.length; i += 1) {
         const p = state.players[i];
         const mesh = playerMeshes[i];
@@ -632,6 +646,29 @@ export function createWorld(canvas) {
           mesh.armL.rotation.x = -0.7 * thru;
           mesh.armR.rotation.x = 0.7 * thru;
           mesh.group.rotation.x = Math.max(mesh.group.rotation.x, 0.18 * thru);
+        }
+        // Receive/trap: when a player first takes the ball, the front leg
+        // reaches to meet it and the body leans in (visual only). The trigger
+        // in game.js is identical for blue and red, so both teams receive
+        // through exactly this same pose. Yields to a kick follow-through.
+        if (p.receiveAnim > 0 && p.kickAnim <= 0) {
+          const rp = 1 - p.receiveAnim / 0.25;
+          const trap = Math.sin(rp * Math.PI);
+          mesh.legR.rotation.x = -0.85 * trap;
+          mesh.armL.rotation.x = -0.5 * trap;
+          mesh.armR.rotation.x = -0.5 * trap;
+          mesh.group.rotation.x = Math.max(mesh.group.rotation.x, 0.12 * trap);
+        }
+        // Shot wind-up while the controlled player charges (visual only):
+        // the striking leg cocks back and the body leans back, so the blue
+        // kick has the same anticipation the AI's instant kick gets from its
+        // follow-through — no more kick out of nowhere.
+        if (p === ctrlBlue && state.charge > 0.02 && state.phase === 'play' && p.kickAnim <= 0) {
+          const ch = state.charge;
+          mesh.legR.rotation.x = 0.9 * ch;
+          mesh.armL.rotation.x = 0.5 * ch;
+          mesh.armR.rotation.x = 0.5 * ch;
+          mesh.group.rotation.x = -0.1 * ch;
         }
         if (p.celebrate > 0) {
           // Jump for joy, arms in the air.

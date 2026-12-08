@@ -70,6 +70,7 @@ export function createGame(seed) {
     crowd: 0, // seconds of crowd cheering left (drives the stands in world.js)
     kickoffTeam: 'blue',
     kickCooldown: 0,
+    lastOwnerIdx: -1, // index into players of the last dribble owner (visual only)
     result: '',
   };
   for (const team of ['blue', 'red']) {
@@ -82,6 +83,7 @@ export function createGame(seed) {
         runPhase: rng() * 6.28, speed: 0, celebrate: 0,
         dive: 0, diveDir: 0, // keeper dive animation state (visual only)
         kickAnim: 0, // follow-through swing after a kick (visual only, world.js)
+        receiveAnim: 0, // trap/receive animation on first taking the ball (visual only, world.js)
       });
     }
   }
@@ -101,6 +103,7 @@ export function resetPositions(state, kickoffTeam) {
     p.dive = 0;
     p.diveDir = 0;
     p.kickAnim = 0;
+    p.receiveAnim = 0;
   }
   // Kickoff taker stands on the ball, so the kicking team starts in possession.
   const taker = state.players.find((p) => p.team === kickoffTeam && p.role === 'FW');
@@ -115,6 +118,7 @@ export function resetPositions(state, kickoffTeam) {
   state.ball.lastTouch = null;
   state.ball.lastTouchPlayer = null;
   state.kickCooldown = 0;
+  state.lastOwnerIdx = -1;
   state.charge = 0;
 }
 
@@ -365,6 +369,7 @@ export function step(state, input, dt) {
       if (p.celebrate > 0) p.celebrate -= dt;
       if (p.dive > 0) p.dive -= dt;
       if (p.kickAnim > 0) p.kickAnim -= dt;
+      if (p.receiveAnim > 0) p.receiveAnim -= dt;
     }
     events |= stepBall(state, dt);
     if (state.celebrate <= 0) {
@@ -385,6 +390,7 @@ export function step(state, input, dt) {
   for (const p of state.players) {
     if (p.dive > 0) p.dive -= dt;
     if (p.kickAnim > 0) p.kickAnim -= dt;
+    if (p.receiveAnim > 0) p.receiveAnim -= dt;
   }
   if (state.clock <= 0) {
     state.clock = 0;
@@ -466,6 +472,14 @@ export function step(state, input, dt) {
     }
   }
   if (owner) {
+    // First touch: whoever takes the ball plays a short trap animation
+    // (visual only, world.js). Same trigger for blue and red, so both teams
+    // receive the ball through exactly the same code path.
+    const oi = state.players.indexOf(owner);
+    if (oi !== state.lastOwnerIdx) {
+      owner.receiveAnim = 0.25;
+      state.lastOwnerIdx = oi;
+    }
     const fx = owner.speed > 0.5 ? owner.faceX : owner.team === 'blue' ? 1 : -1;
     const fz = owner.speed > 0.5 ? owner.faceZ : 0;
     // Ball glued to the boot anchor: the dribble-in goal (ball 1.05 ahead of
@@ -480,6 +494,7 @@ export function step(state, input, dt) {
     b.vz = owner.vz;
     b.vy = 0;
   } else {
+    state.lastOwnerIdx = -1;
     // One player running into a loose ball pushes it away (once per step, so a
     // kickoff scrum can't rocket the ball — velocity is set, never accumulated).
     let pusher = null;
