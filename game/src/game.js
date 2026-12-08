@@ -27,6 +27,26 @@ const GOAL_X = FIELD.length / 2; // 30
 const HALF_W = FIELD.width / 2; // 20
 const GOAL_HALF = FIELD.goalWidth / 2; // 5
 
+// Balance (round 5): blue must be able to win the ball, keep it and gocek
+// past red — while red stays competitive. The browser test played 11 full
+// matches and blue NEVER won the ball once; the user confirmed it by hand.
+const STEAL_DIST = 1.9; // controlled blue's tackle window (vs 1.35 for everyone)
+const TRAP_SPEED = 12; // a new owner can only trap a ball slower than a shot (13+)
+const PRESS_DIST = 2.6; // a red carrier slows + may fumble/pass when blue is this close
+const FUMBLE_RATE = 0.4; // per second, a pressed red carrier loses the ball
+const RED_PASS_RATE = 0.9; // per second, a pressed red carrier offloads it
+const RED_DRIBBLE_MUL = 0.95; // red dribbles a touch slower than it runs
+const RED_CHASE_BLUE_MUL = 0.85; // red chases a blue carrier a touch slower
+const PRESS_SLOW_MUL = 0.85; // a pressed red carrier slows further
+const BLUE_HELPER_MUL = 0.8; // nearest blue outfielder helps press
+const BLUE_PROTECT = 0.9; // seconds after a blue steal during which red can't take it
+const DASH_TIME = 0.45; // gocek burst length (s)
+const DASH_CD = 1.4; // gocek cooldown (s) so it can't be spammed
+const DASH_SPEED = 2.0; // gocek burst speed (x PLAYER_SPEED)
+const DASH_BEAT_DIST = 2.6; // reds this close to the dasher get staggered
+const STAGGER_TIME = 0.6; // how long a beaten defender is slowed
+const STAGGER_MUL = 0.45; // a staggered defender's speed multiplier
+
 function dist(ax, az, bx, bz) {
   return Math.hypot(ax - bx, az - bz);
 }
@@ -71,6 +91,8 @@ export function createGame(seed) {
     kickoffTeam: 'blue',
     kickCooldown: 0,
     lastOwnerIdx: -1, // index into players of the last dribble owner (visual only)
+    blueProtect: 0, // seconds left of the no-steal window after a blue steal
+    stats: { fumbles: 0, redPasses: 0, blueSteals: 0, dashes: 0 }, // balance counters
     result: '',
   };
   for (const team of ['blue', 'red']) {
@@ -84,6 +106,10 @@ export function createGame(seed) {
         dive: 0, diveDir: 0, // keeper dive animation state (visual only)
         kickAnim: 0, // follow-through swing after a kick (visual only, world.js)
         receiveAnim: 0, // trap/receive animation on first taking the ball (visual only, world.js)
+        dashT: 0, dashCd: 0, // gocek burst timer + cooldown (seconds)
+        dashDirX: 1, dashDirZ: 0, // committed gocek direction
+        dashAnim: 0, // gocek burst pose (visual only, world.js)
+        stagger: 0, // beaten-defender slow timer (seconds)
       });
     }
   }
@@ -104,6 +130,12 @@ export function resetPositions(state, kickoffTeam) {
     p.diveDir = 0;
     p.kickAnim = 0;
     p.receiveAnim = 0;
+    p.dashT = 0;
+    p.dashCd = 0;
+    p.dashDirX = 1;
+    p.dashDirZ = 0;
+    p.dashAnim = 0;
+    p.stagger = 0;
   }
   // Kickoff taker stands on the ball, so the kicking team starts in possession.
   const taker = state.players.find((p) => p.team === kickoffTeam && p.role === 'FW');
@@ -119,6 +151,7 @@ export function resetPositions(state, kickoffTeam) {
   state.ball.lastTouchPlayer = null;
   state.kickCooldown = 0;
   state.lastOwnerIdx = -1;
+  state.blueProtect = 0;
   state.charge = 0;
 }
 
@@ -131,6 +164,8 @@ export function startMatch(state) {
   state.scorerRole = null;
   state.result = '';
   state.crowd = 0;
+  state.blueProtect = 0;
+  state.stats = { fumbles: 0, redPasses: 0, blueSteals: 0, dashes: 0 };
   resetPositions(state, 'blue');
   state.phase = 'play';
 }
@@ -175,7 +210,9 @@ function kickBall(state, fromX, fromZ, targetX, targetZ, power, lift, player) {
 }
 
 // Steer a player toward (tx, tz) with acceleration; returns nothing.
+// A staggered (beaten) defender moves at STAGGER_MUL speed.
 function moveToward(p, tx, tz, dt, maxSpeed) {
+  if (p.stagger > 0) maxSpeed *= STAGGER_MUL;
   const dx = tx - p.x;
   const dz = tz - p.z;
   const d = Math.hypot(dx, dz);
@@ -239,21 +276,39 @@ function goalkeeperAI(state, p, dt) {
   }
 }
 
-function fieldPlayerAI(state, p, dt, chaser) {
+function fieldPlayerAI(state, p, dt, chaser, speedMul = 1) {
   const b = state.ball;
   const rng = state.rng;
   const attackX = p.team === 'blue' ? GOAL_X : -GOAL_X;
+  // How close the human-controlled blue player is — the press that slows a
+  // red carrier and can force a fumble or an offload.
+  const ctrlBlue = state.players[state.controlled];
+  const pressD = dist(p.x, p.z, ctrlBlue.x, ctrlBlue.z);
+  const ownerTeam = state.lastOwnerIdx >= 0 ? state.players[state.lastOwnerIdx].team : null;
   if (chaser) {
     // Chase the ball, lead it slightly; once on it, dribble toward the goal
-    // instead of standing still on top of it.
-    const hasBall = dist(p.x, p.z, b.x, b.z) < DRIBBLE_DIST;
+    // instead of standing still on top of it. "Has the ball" means actually
+    // owning it — the old proximity check made the chaser dribble toward the
+    // goal whenever it got NEAR the ball, even when the opponent owned it,
+    // so it oscillated around the ball instead of tackling it (measured: a
+    // red chaser parked ~1.3 away from a blue carrier forever).
+    const hasBall = state.lastOwnerIdx >= 0 && state.players[state.lastOwnerIdx] === p;
+    // A carrier dribbles a touch slower than they run, slower still when
+    // pressed, and a red chaser closes on a blue carrier a touch slower —
+    // so the human can actually catch up, keep the ball and get away.
+    let mul = speedMul;
+    if (p.team === 'red') {
+      if (hasBall) mul *= RED_DRIBBLE_MUL;
+      if (hasBall && pressD < PRESS_DIST) mul *= PRESS_SLOW_MUL;
+      if (!hasBall && ownerTeam === 'blue') mul *= RED_CHASE_BLUE_MUL;
+    }
     if (hasBall) {
       const dx = attackX - b.x;
       const dz = 0 - b.z;
       const dl = Math.hypot(dx, dz) || 1;
-      moveToward(p, b.x + (dx / dl) * 3, b.z + (dz / dl) * 3, dt, PLAYER_SPEED);
+      moveToward(p, b.x + (dx / dl) * 3, b.z + (dz / dl) * 3, dt, PLAYER_SPEED * mul);
     } else {
-      moveToward(p, b.x + b.vx * 0.15, b.z + b.vz * 0.15, dt, PLAYER_SPEED);
+      moveToward(p, b.x + b.vx * 0.15, b.z + b.vz * 0.15, dt, PLAYER_SPEED * mul);
     }
     // With the ball: dribble at goal, shoot when in range.
     if (dist(p.x, p.z, b.x, b.z) < DRIBBLE_DIST && state.kickCooldown <= 0) {
@@ -265,6 +320,22 @@ function fieldPlayerAI(state, p, dt, chaser) {
       } else {
         p.faceX = attackX > 0 ? 1 : -1;
         p.faceZ = 0;
+      }
+      // A pressed red carrier far from goal offloads instead of dribbling
+      // into the press — and the pass is imperfect, so blue can intercept it.
+      if (p.team === 'red' && goalDist > 16 && pressD < PRESS_DIST && state.rng() < RED_PASS_RATE * dt) {
+        let mate = null;
+        let best = -Infinity;
+        for (const q of state.players) {
+          if (q.team !== 'red' || q === p || q.role === 'GK') continue;
+          const s = (q.x - p.x) * (attackX > 0 ? 1 : -1) * 0.1 - dist(q.x, q.z, p.x, p.z) * 0.05 + state.rng();
+          if (s > best) { best = s; mate = q; }
+        }
+        if (mate) {
+          kickBall(state, p.x, p.z, mate.x + (state.rng() - 0.5) * 4, mate.z + (state.rng() - 0.5) * 4, 0.35, 0.8, p);
+          state.ball.lastTouch = 'red';
+          state.stats.redPasses += 1;
+        }
       }
     }
     return;
@@ -286,7 +357,7 @@ function fieldPlayerAI(state, p, dt, chaser) {
     tx = clamp(b.x + 5 + (p.role === 'FW' ? 3 : 0), -24, 24);
     tz = clamp(lane * 11 + b.z * 0.2, -18, 18);
   }
-  moveToward(p, clamp(tx, -28, 28), clamp(tz, -18, 18), dt, PLAYER_SPEED * 0.75);
+  moveToward(p, clamp(tx, -28, 28), clamp(tz, -18, 18), dt, PLAYER_SPEED * 0.75 * speedMul);
 }
 
 function stepBall(state, dt) {
@@ -356,10 +427,12 @@ function stepBall(state, dt) {
 }
 
 // input: { mx, mz, charging, shootPower (0 = none), pass (bool), click {x,z} | null,
-//   sprint (bool) }
+//   sprint (bool), dash (bool) }
 // shootPower is set on Space release (0.15..1); pass on a quick Space tap;
-// click is a one-frame mouse shot toward the ground point. sprint (touch O
-// button) multiplies the controlled player's speed while held.
+// click is a one-frame mouse shot toward the ground point. sprint (Shift key
+// or touch O button, held) multiplies the controlled player's speed while
+// held. dash (quick Shift tap or quick O tap, one frame) is the gocek burst:
+// 0.45 s at double speed with a 1.4 s cooldown.
 export function step(state, input, dt) {
   let events = EVENT_NONE;
   if (state.phase === 'goal') {
@@ -370,6 +443,10 @@ export function step(state, input, dt) {
       if (p.dive > 0) p.dive -= dt;
       if (p.kickAnim > 0) p.kickAnim -= dt;
       if (p.receiveAnim > 0) p.receiveAnim -= dt;
+      if (p.dashT > 0) p.dashT -= dt;
+      if (p.dashCd > 0) p.dashCd -= dt;
+      if (p.dashAnim > 0) p.dashAnim -= dt;
+      if (p.stagger > 0) p.stagger -= dt;
     }
     events |= stepBall(state, dt);
     if (state.celebrate <= 0) {
@@ -387,10 +464,15 @@ export function step(state, input, dt) {
 
   state.clock -= dt;
   if (state.crowd > 0) state.crowd -= dt;
+  if (state.blueProtect > 0) state.blueProtect -= dt;
   for (const p of state.players) {
     if (p.dive > 0) p.dive -= dt;
     if (p.kickAnim > 0) p.kickAnim -= dt;
     if (p.receiveAnim > 0) p.receiveAnim -= dt;
+    if (p.dashT > 0) p.dashT -= dt;
+    if (p.dashCd > 0) p.dashCd -= dt;
+    if (p.dashAnim > 0) p.dashAnim -= dt;
+    if (p.stagger > 0) p.stagger -= dt;
   }
   if (state.clock <= 0) {
     state.clock = 0;
@@ -418,10 +500,35 @@ export function step(state, input, dt) {
   const mx = input.mx / mLen;
   const mz = input.mz / mLen;
   const moving = Math.hypot(input.mx, input.mz) > 0.05;
-  const speed = input.sprint ? PLAYER_SPEED * 1.45 : PLAYER_SPEED;
-  if (moving) {
-    controlled.vx += (mx * speed - controlled.vx) * (1 - Math.exp(-10 * dt));
-    controlled.vz += (mz * speed - controlled.vz) * (1 - Math.exp(-10 * dt));
+  // Gocek (dash): a short burst at double speed in the input direction
+  // (or the facing direction from a standstill), with a cooldown so it
+  // can't be spammed. Nearby red defenders are beaten — staggered briefly
+  // so the burst actually gets past them instead of into them.
+  if (input.dash && controlled.dashCd <= 0) {
+    controlled.dashT = DASH_TIME;
+    controlled.dashCd = DASH_CD;
+    controlled.dashAnim = DASH_TIME;
+    state.stats.dashes += 1;
+    controlled.dashDirX = moving ? mx : controlled.faceX;
+    controlled.dashDirZ = moving ? mz : controlled.faceZ;
+    for (const q of reds) {
+      if (dist(q.x, q.z, controlled.x, controlled.z) < DASH_BEAT_DIST) q.stagger = STAGGER_TIME;
+    }
+  }
+  const dashing = controlled.dashT > 0;
+  const speed = dashing ? PLAYER_SPEED * DASH_SPEED : input.sprint ? PLAYER_SPEED * 1.45 : PLAYER_SPEED;
+  if (moving || dashing) {
+    // A dash commits to its stored direction; normal running steers freely.
+    const ex = dashing ? controlled.dashDirX : mx;
+    const ez = dashing ? controlled.dashDirZ : mz;
+    if (dashing) {
+      // Full burst speed at once — easing in would eat the whole 0.45 s.
+      controlled.vx = ex * speed;
+      controlled.vz = ez * speed;
+    } else {
+      controlled.vx += (ex * speed - controlled.vx) * (1 - Math.exp(-10 * dt));
+      controlled.vz += (ez * speed - controlled.vz) * (1 - Math.exp(-10 * dt));
+    }
     controlled.x += controlled.vx * dt;
     controlled.z += controlled.vz * dt;
     controlled.x = clamp(controlled.x, -29.4, 29.4);
@@ -440,11 +547,26 @@ export function step(state, input, dt) {
     controlled.speed = Math.hypot(controlled.vx, controlled.vz);
   }
 
-  // Other blue players hold support positions.
+  // Other blue players: the nearest outfielder helps press when red has the
+  // ball — the human is the main defender, but the team no longer stands
+  // and watches a red carrier stroll through midfield. The rest hold
+  // support positions.
+  const ownerTeamNow = state.lastOwnerIdx >= 0 ? state.players[state.lastOwnerIdx].team : null;
+  const redHasBall = ownerTeamNow === 'red' || (ownerTeamNow === null && state.ball.lastTouch === 'red');
+  let helper = null;
+  let helperD = Infinity;
+  if (redHasBall) {
+    for (let i = 0; i < blues.length; i += 1) {
+      if (i === nearest || blues[i].role === 'GK') continue;
+      const d = dist(blues[i].x, blues[i].z, b.x, b.z);
+      if (d < helperD) { helperD = d; helper = blues[i]; }
+    }
+  }
   for (let i = 0; i < blues.length; i += 1) {
     if (i === nearest) continue;
     const p = blues[i];
     if (p.role === 'GK') goalkeeperAI(state, p, dt);
+    else if (p === helper) fieldPlayerAI(state, p, dt, true, BLUE_HELPER_MUL);
     else fieldPlayerAI(state, p, dt, false);
   }
 
@@ -462,12 +584,33 @@ export function step(state, input, dt) {
   }
 
   // Dribbling: the closest player to a slow ball carries it on their boot.
+  // Ownership rules (round 5):
+  // - The controlled blue player has a bigger tackle window (STEAL_DIST).
+  // - A new owner can only trap a ball slower than a shot (TRAP_SPEED), so
+  //   shots and hard passes can't be caught out of the air — but a dribbled
+  //   ball can be tackled, because it moves at carrier speed, not shot speed.
+  // - The current owner keeps a dribbled ball at ANY speed: sprinting used
+  //   to push-dribble the ball away from its own carrier (measured: the
+  //   sprinting autopilot's blue possession collapsed 64% -> 9%), because
+  //   the old <7 gate dropped ownership the moment the carrier ran fast.
+  // - Right after blue wins the ball from red, red can't take it back for
+  //   BLUE_PROTECT seconds — blue gets a real chance to keep it.
   const ballSpeed = Math.hypot(b.vx, b.vz);
+  const prevOwnerTeam = state.lastOwnerIdx >= 0 ? state.players[state.lastOwnerIdx].team : null;
+  const prevOwner = state.lastOwnerIdx >= 0 ? state.players[state.lastOwnerIdx] : null;
   let owner = null;
-  let ownerD = DRIBBLE_DIST;
-  if (state.kickCooldown <= 0 && ballSpeed < 7 && b.y < 1.4) {
+  let ownerD = Infinity;
+  // Red is only blocked while the ball is actually at blue's feet during
+  // the protect window — a loose ball elsewhere stays fair game.
+  const blueOwner = !!prevOwner && prevOwner.team === 'blue'
+    && dist(prevOwner.x, prevOwner.z, b.x, b.z) < DRIBBLE_DIST;
+  if (state.kickCooldown <= 0 && b.y < 1.4) {
     for (const p of state.players) {
+      if (state.blueProtect > 0 && p.team === 'red' && blueOwner) continue;
       const d = dist(p.x, p.z, b.x, b.z);
+      const radius = p === controlled ? STEAL_DIST : DRIBBLE_DIST;
+      if (d >= radius) continue;
+      if (p !== prevOwner && ballSpeed >= TRAP_SPEED) continue;
       if (d < ownerD) { ownerD = d; owner = p; }
     }
   }
@@ -479,6 +622,10 @@ export function step(state, input, dt) {
     if (oi !== state.lastOwnerIdx) {
       owner.receiveAnim = 0.25;
       state.lastOwnerIdx = oi;
+      if (owner.team === 'blue' && prevOwnerTeam !== 'blue') {
+        if (prevOwnerTeam === 'red') state.stats.blueSteals += 1;
+        if (prevOwnerTeam === 'red' || state.ball.lastTouch === 'red') state.blueProtect = BLUE_PROTECT;
+      }
     }
     const fx = owner.speed > 0.5 ? owner.faceX : owner.team === 'blue' ? 1 : -1;
     const fz = owner.speed > 0.5 ? owner.faceZ : 0;
@@ -500,6 +647,7 @@ export function step(state, input, dt) {
     let pusher = null;
     let pusherD = PLAYER_R + BALL_R + 0.15;
     for (const p of state.players) {
+      if (state.blueProtect > 0 && p.team === 'red' && blueOwner) continue;
       const d = dist(p.x, p.z, b.x, b.z);
       if (d < pusherD) { pusherD = d; pusher = p; }
     }
@@ -527,6 +675,22 @@ export function step(state, input, dt) {
       b.vz = pusher.vz * 0.8 + nz * 4;
       b.x = pusher.x + nx * (PLAYER_R + BALL_R + 0.2);
       b.z = pusher.z + nz * (PLAYER_R + BALL_R + 0.2);
+    }
+  }
+
+  // Pressure fumble: a red carrier pressed hard by the controlled blue
+  // player can lose the ball — it pops loose, and blue (right there, with
+  // the bigger tackle window) can collect it. Pressing must pay off.
+  if (owner && owner.team === 'red' && state.kickCooldown <= 0) {
+    const pressD = dist(controlled.x, controlled.z, b.x, b.z);
+    if (pressD < 2.2 && state.rng() < FUMBLE_RATE * dt) {
+      const away = Math.atan2(b.z - controlled.z, b.x - controlled.x);
+      b.vx = Math.cos(away) * 4 + (state.rng() - 0.5) * 4;
+      b.vz = Math.sin(away) * 4 + (state.rng() - 0.5) * 4;
+      b.vy = 1.2;
+      state.kickCooldown = 0.3;
+      state.lastOwnerIdx = -1;
+      state.stats.fumbles += 1;
     }
   }
 
@@ -585,7 +749,9 @@ export function step(state, input, dt) {
 }
 
 // Simple autopilot that plays blue for the screenshot scenes. `mem` persists
-// across calls ({ charge: 0 }).
+// across calls ({ charge: 0 }). It plays like a skilled human: sprint to close
+// down the ball, drive upfield at pace, and dash (gocek) past a red defender
+// standing in the way. The balance test measures it over 20 seeds.
 export function autopilot(state, dt, mem) {
   const blues = state.players.filter((p) => p.team === 'blue');
   const c = blues[state.controlled];
@@ -593,10 +759,13 @@ export function autopilot(state, dt, mem) {
   const dx = b.x - c.x;
   const dz = b.z - c.z;
   const d = Math.hypot(dx, dz) || 1;
-  const input = { mx: 0, mz: 0, charging: false, shootPower: 0, pass: false, click: null };
+  const input = { mx: 0, mz: 0, charging: false, shootPower: 0, pass: false, click: null, sprint: false, dash: false };
+  const owner = state.lastOwnerIdx >= 0 ? state.players[state.lastOwnerIdx] : null;
+  const blueHasBall = !!owner && owner.team === 'blue';
   if (d > 1.6) {
     input.mx = dx / d;
     input.mz = dz / d;
+    input.sprint = d > 4; // sprint to close down the ball
     mem.charge = 0;
     return input;
   }
@@ -610,6 +779,14 @@ export function autopilot(state, dt, mem) {
     const td = Math.hypot(tdx, tdz) || 1;
     input.mx = tdx / td;
     input.mz = tdz / td;
+    input.sprint = true; // drive upfield at pace
+    // Gocek: a red defender close ahead — dash past them toward goal.
+    if (blueHasBall) {
+      for (const p of state.players) {
+        if (p.team !== 'red' || p.role === 'GK') continue;
+        if (Math.hypot(p.x - c.x, p.z - c.z) < 3.5 && p.x > c.x - 1) { input.dash = true; break; }
+      }
+    }
     mem.charge = 0;
     return input;
   }

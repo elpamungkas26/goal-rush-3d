@@ -154,9 +154,11 @@ function handleEvents(events) {
 // ---- Input ----
 const keys = new Set();
 let spaceDownAt = 0;
+let shiftDownAt = 0;
 let pendingShoot = 0;
 let pendingPass = false;
 let pendingClick = null;
+let pendingDash = false; // one-frame gocek request (quick Shift tap / quick O tap)
 let screen = 'title';
 
 // Touch gamepad state (see index.html #touch-controls).
@@ -165,6 +167,7 @@ let joyMZ = 0;
 let sprintHeld = false;
 let touchCharging = false;
 let touchChargeStart = 0;
+let touchSprintStart = 0;
 
 function moveInput() {
   let mx = 0;
@@ -185,11 +188,13 @@ function takeStepInput() {
     mx, mz,
     charging: keys.has(' ') || touchCharging,
     shootPower: pendingShoot, pass: pendingPass, click: pendingClick,
-    sprint: sprintHeld,
+    sprint: keys.has('shift') || sprintHeld,
+    dash: pendingDash,
   };
   pendingShoot = 0;
   pendingPass = false;
   pendingClick = null;
+  pendingDash = false;
   return input;
 }
 
@@ -197,6 +202,10 @@ window.addEventListener('keydown', (e) => {
   const key = e.key.toLowerCase();
   if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(key)) e.preventDefault();
   if (key === ' ' && !keys.has(' ')) spaceDownAt = performance.now();
+  // Shift is sprint while held — and a quick tap is the gocek burst. (Before
+  // round 5 there was no keyboard sprint at all: sprint only existed on the
+  // touch O button, so desktop blue could never outrun a red carrier.)
+  if (key === 'shift' && !keys.has('shift')) shiftDownAt = performance.now();
   keys.add(key);
   if (key === 'enter' || (key === ' ' && screen === 'title')) {
     if (screen === 'title') startGame();
@@ -217,6 +226,10 @@ window.addEventListener('keyup', (e) => {
       if (held < 0.25) pendingPass = true;
       else pendingShoot = Math.min(1, held / 0.8);
     }
+  }
+  if (key === 'shift') {
+    const held = (performance.now() - shiftDownAt) / 1000;
+    if (screen === 'play' && held < 0.25) pendingDash = true;
   }
 });
 canvas.addEventListener('pointerdown', (e) => {
@@ -265,7 +278,15 @@ bindHold('btn-through', () => {
   // Through ball: kick toward a point 12 units ahead of the controlled player.
   pendingClick = { x: c.x + c.faceX * 12, z: c.z + c.faceZ * 12 };
 });
-bindHold('btn-sprint', () => { sprintHeld = true; }, () => { sprintHeld = false; });
+bindHold('btn-sprint', () => {
+  sprintHeld = true;
+  touchSprintStart = performance.now();
+}, () => {
+  // Quick O tap is the gocek burst; holding O is sprint.
+  const held = (performance.now() - touchSprintStart) / 1000;
+  sprintHeld = false;
+  if (screen === 'play' && held < 0.25) pendingDash = true;
+});
 
 // Virtual joystick: drag the knob; the offset from centre is the move vector.
 const joy = el('joy');
@@ -314,7 +335,7 @@ if (joy && joyKnob) {
 if (isTouch) {
   const rules = document.querySelector('#overlay-start .rules');
   if (rules) {
-    rules.innerHTML = '<b>Joystick kiri</b> bergerak &nbsp;•&nbsp; <b>X</b> tendang &nbsp;•&nbsp; <b>□</b> umpan &nbsp;•&nbsp; <b>∆</b> terobosan &nbsp;•&nbsp; <b>O</b> sprint';
+    rules.innerHTML = '<b>Joystick kiri</b> bergerak &nbsp;•&nbsp; <b>X</b> tendang &nbsp;•&nbsp; <b>□</b> umpan &nbsp;•&nbsp; <b>∆</b> terobosan &nbsp;•&nbsp; <b>O</b> tahan sprint, ketuk gocek';
   }
 }
 document.addEventListener('visibilitychange', () => {

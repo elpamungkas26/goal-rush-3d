@@ -55,11 +55,16 @@ function ballTexture() {
 }
 
 function netTexture() {
-  const tex = canvasTexture(64, (ctx, s) => {
+  // Dense white grid on transparency: 128 px tile, 4x4 cells, thick
+  // strokes — so the net reads as a net from the broadcast camera. (The
+  // old 64 px tile with hairline strokes every 16 px made ~2 m mesh
+  // squares at 0.45 opacity: effectively invisible, which is why the goals
+  // looked like bare frames.)
+  const tex = canvasTexture(128, (ctx, s) => {
     ctx.clearRect(0, 0, s, s);
-    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
-    ctx.lineWidth = 2;
-    for (let i = 0; i <= s; i += 16) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+    ctx.lineWidth = 5;
+    for (let i = 0; i <= s; i += 32) {
       ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, s); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(s, i); ctx.stroke();
     }
@@ -183,34 +188,42 @@ function makePlayerMesh(team, num) {
 
 function makeGoal(side, netTex) {
   const g = new THREE.Group();
+  // A real goal frame: round white posts and crossbar with a proper
+  // diameter, not the thin square rails from before. Same size and same
+  // position as before — the goal mouth and the goal physics are untouched.
   const postMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
-  const postGeo = new THREE.BoxGeometry(0.26, FIELD.goalHeight, 0.26);
+  const postGeo = new THREE.CylinderGeometry(0.22, 0.22, FIELD.goalHeight, 12);
   for (const pz of [-GOAL_HALF, GOAL_HALF]) {
     const post = new THREE.Mesh(postGeo, postMat);
     post.position.set(0, FIELD.goalHeight / 2, pz);
     post.castShadow = true;
     g.add(post);
   }
-  const bar = new THREE.Mesh(new THREE.BoxGeometry(FIELD.goalWidth + 0.26, 0.26, 0.26), postMat);
+  const barGeo = new THREE.CylinderGeometry(0.22, 0.22, FIELD.goalWidth + 0.44, 12);
+  const bar = new THREE.Mesh(barGeo, postMat);
+  bar.rotation.x = Math.PI / 2; // lie along z, post to post
   bar.position.set(0, FIELD.goalHeight, 0);
   bar.castShadow = true;
   g.add(bar);
 
+  // Net: a white grid box with depth behind the goal line (back + roof +
+  // sides). Repeats are chosen per face so the mesh squares are ~0.3 m —
+  // dense enough to read as a net, open enough not to become a white sheet.
   const netMat = new THREE.MeshBasicMaterial({
-    map: netTex, transparent: true, opacity: 0.45,
+    map: netTex, transparent: true, opacity: 0.75,
     side: THREE.DoubleSide, depthWrite: false,
   });
   const depth = FIELD.goalDepth;
   const back = new THREE.Mesh(new THREE.PlaneGeometry(FIELD.goalWidth, FIELD.goalHeight), netMat.clone());
   back.material.map = netTex.clone();
-  back.material.map.repeat.set(5, 1.5);
+  back.material.map.repeat.set(8, 2);
   back.material.map.needsUpdate = true;
   back.position.set(side * depth, FIELD.goalHeight / 2, 0);
   back.rotation.y = Math.PI / 2;
   g.add(back);
   const top = new THREE.Mesh(new THREE.PlaneGeometry(depth, FIELD.goalWidth), netMat.clone());
   top.material.map = netTex.clone();
-  top.material.map.repeat.set(5, 1.5);
+  top.material.map.repeat.set(3, 8);
   top.material.map.needsUpdate = true;
   top.rotation.x = -Math.PI / 2;
   top.position.set(side * depth / 2, FIELD.goalHeight, 0);
@@ -218,7 +231,7 @@ function makeGoal(side, netTex) {
   for (const pz of [-GOAL_HALF, GOAL_HALF]) {
     const sideNet = new THREE.Mesh(new THREE.PlaneGeometry(depth, FIELD.goalHeight), netMat.clone());
     sideNet.material.map = netTex.clone();
-    sideNet.material.map.repeat.set(1.5, 1.5);
+    sideNet.material.map.repeat.set(3, 2);
     sideNet.material.map.needsUpdate = true;
     sideNet.position.set(side * depth / 2, FIELD.goalHeight / 2, pz);
     sideNet.rotation.y = Math.PI / 2;
@@ -658,6 +671,19 @@ export function createWorld(canvas) {
           mesh.armL.rotation.x = -0.5 * trap;
           mesh.armR.rotation.x = -0.5 * trap;
           mesh.group.rotation.x = Math.max(mesh.group.rotation.x, 0.12 * trap);
+        }
+        // Gocek (dash): burst pose — the body leans hard into the burst,
+        // legs drive and arms sweep back (visual only; the speed and the
+        // beaten-defender stagger live in game.js). Yields to a kick
+        // follow-through, like the receive pose does.
+        if (p.dashAnim > 0 && p.kickAnim <= 0) {
+          const dp = 1 - p.dashAnim / 0.45;
+          const burst = Math.sin(dp * Math.PI);
+          mesh.legL.rotation.x = -1.2 * burst;
+          mesh.legR.rotation.x = 1.2 * burst;
+          mesh.armL.rotation.x = 0.9 * burst;
+          mesh.armR.rotation.x = 0.9 * burst;
+          mesh.group.rotation.x = Math.max(mesh.group.rotation.x, 0.3 * burst);
         }
         // Shot wind-up while the controlled player charges (visual only):
         // the striking leg cocks back and the body leans back, so the blue
